@@ -37,11 +37,7 @@ ue:
   accessType: "3GPP_ACCESS" # 3GPP_ACCESS, NON_3GPP_ACCESS
 
   nrdc:
-    enable: true
-    dcRanDataPlane:
-      ip: "10.0.3.1"
-      port: 31414
-    dcLocalDataPlaneIp: "10.0.3.2"
+    dcLocalDataPlaneIp: "10.0.3.2" # local IP for the secondary gNB data plane, the gNB tells the UE where the secondary gNB is
 
   ueTunnelDevice: "ueTun"
   ignoreSetupTunnel: false

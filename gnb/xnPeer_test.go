@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/logger"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -130,4 +131,60 @@ func TestNrdcActivationNeedsXnTarget(t *testing.T) {
 
 	_, err = g.xnRoundTrip(xnPeer{}, "imsi-208930000000001", []byte("ping"))
 	assert.True(t, errors.Is(err, errNoXnPeer))
+}
+
+func TestXnDcResponseCarriesSecondaryDataPlane(t *testing.T) {
+	secondary := newTestXnGnb(t, "", 0)
+	secondary.ranDataPlaneIp, secondary.ranDataPlanePort = "10.0.3.1", 31414
+
+	for _, withDataPlane := range []bool{true, false} {
+		client, server := net.Pipe()
+		go func() {
+			assert.NoError(t, secondary.writeXnDcResponse(server, "imsi-208930000000001", []byte("ngap"), withDataPlane))
+			_ = server.Close()
+		}()
+
+		buffer := make([]byte, 4096)
+		n, err := client.Read(buffer)
+		require.NoError(t, err)
+		_ = client.Close()
+
+		pdu := XnPdu{}
+		require.NoError(t, pdu.Unmarshal(buffer[:n]))
+		response, err := parseXnDcResponse(pdu.Data)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("ngap"), response.Data)
+
+		if withDataPlane {
+			assert.Equal(t, &model.TunnelUpdate{DcRanDataPlaneIp: "10.0.3.1", DcRanDataPlanePort: 31414}, response.tunnelUpdate())
+		} else {
+			assert.Nil(t, response.tunnelUpdate())
+		}
+	}
+}
+
+func TestSendTunnelUpdate(t *testing.T) {
+	g := newTestXnGnb(t, "", 0)
+
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	ranUe, err := NewRanUe(server, NewRanUeNgapIdGenerator())
+	require.NoError(t, err)
+
+	read := func() string {
+		buffer := make([]byte, 1024)
+		n, err := client.Read(buffer)
+		require.NoError(t, err)
+		return string(buffer[:n])
+	}
+
+	// turning on needs the secondary gNB's data plane address
+	assert.Error(t, g.sendTunnelUpdate(ranUe, true))
+
+	ranUe.SetDcRanDataPlane(&model.TunnelUpdate{DcRanDataPlaneIp: "10.0.3.1", DcRanDataPlanePort: 31414})
+	go func() { assert.NoError(t, g.sendTunnelUpdate(ranUe, true)) }()
+	assert.Equal(t, `tunnel update {"dcRanDataPlaneIp":"10.0.3.1","dcRanDataPlanePort":31414}`, read())
+
+	go func() { assert.NoError(t, g.sendTunnelUpdate(ranUe, false)) }()
+	assert.Equal(t, "tunnel update", read())
 }

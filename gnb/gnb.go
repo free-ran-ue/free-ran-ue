@@ -3,6 +3,7 @@ package gnb
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -749,9 +750,39 @@ func (g *Gnb) handleUeDataPlaneInitialPacket(ueAddress *net.UDPAddr, imsi string
 	switch dlTeidAndUeTypeInstance.ueType {
 	case constant.UE_TYPE_RAN:
 		g.RanLog.Infof("Set data plane address %s for UE: %s", ueAddress.String(), dataPlaneUe.GetIMSI())
+		// static NR-DC: the secondary tunnel is set up with the PDU session, tell the UE where the secondary gNB data plane is
+		if ranUe, ok := ue.(*RanUe); ok && g.staticNrdc && ranUe.IsNrdcActivated() {
+			if err := g.sendTunnelUpdate(ranUe, true); err != nil {
+				g.RanLog.Warnf("Error turn on static NRDC at UE %s: %v", dataPlaneUe.GetIMSI(), err)
+			}
+		}
 	case constant.UE_TYPE_XN:
 		g.XnLog.Infof("Set data plane address %s for UE: %s", ueAddress.String(), dataPlaneUe.GetIMSI())
 	}
+}
+
+// sendTunnelUpdate tells the UE to turn NR-DC on (with the secondary gNB's RAN data plane address) or off.
+func (g *Gnb) sendTunnelUpdate(ranUe *RanUe, on bool) error {
+	message := constant.UE_TUNNEL_UPDATE
+	if on {
+		dcRanDataPlane := ranUe.GetDcRanDataPlane()
+		if dcRanDataPlane == nil {
+			return fmt.Errorf("no RAN data plane address of the secondary gNB for UE %s", ranUe.GetMobileIdentityIMSI())
+		}
+		payload, err := json.Marshal(dcRanDataPlane)
+		if err != nil {
+			return fmt.Errorf("error marshal tunnel update: %v", err)
+		}
+		message += " " + string(payload)
+	}
+
+	n, err := ranUe.GetN1Conn().Write([]byte(message))
+	if err != nil {
+		return fmt.Errorf("error send tunnel update to UE: %v", err)
+	}
+	g.RanLog.Tracef("Sent %d bytes of tunnel update to UE", n)
+	g.RanLog.Debugf("Send tunnel update (NRDC %v) to UE %s", on, ranUe.GetMobileIdentityIMSI())
+	return nil
 }
 
 func (g *Gnb) handleUeDataPlanePacket(ueAddress *net.UDPAddr, buffer []byte) {
@@ -910,11 +941,19 @@ func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (e
 	}
 	g.NgapLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
-	if pduSessionModifyIndication, err = g.xnPduSessionResourceModifyIndication(xnPeer, ranUe.GetMobileIdentityIMSI(), pduSessionModifyIndication); err != nil {
+	activating := !ranUe.IsNrdcActivated()
+	var dcRanDataPlane *model.TunnelUpdate
+	if pduSessionModifyIndication, dcRanDataPlane, err = g.xnPduSessionResourceModifyIndication(xnPeer, ranUe.GetMobileIdentityIMSI(), pduSessionModifyIndication); err != nil {
 		g.XnLog.Errorf("Error xn pdu session resource modify indication: %v", err)
 		return fmt.Errorf("error xn pdu session resource modify indication: %v", err)
 	}
 	secondaryAccepted = true
+	if activating {
+		if dcRanDataPlane == nil {
+			return fmt.Errorf("secondary gNB did not give its RAN data plane address, it may still hold UE %s from an earlier activation", ranUe.GetMobileIdentityIMSI())
+		}
+		ranUe.SetDcRanDataPlane(dcRanDataPlane)
+	}
 	g.XnLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
 	n, err := g.n2Conn.Write(pduSessionModifyIndication)
@@ -948,37 +987,54 @@ func (g *Gnb) processUeDeRegistration(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(peer xnPeer, imsi string, ngapPduSessionResourceSetupRequestRaw []byte) (ie.QosFlowPerTNLInformationItem, error) {
+// xnPduSessionResourceSetupRequestTransfer sets up static NR-DC at the secondary gNB. It returns the secondary tunnel,
+// and the secondary gNB's RAN data plane address for the UE.
+func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(peer xnPeer, imsi string, ngapPduSessionResourceSetupRequestRaw []byte) (ie.QosFlowPerTNLInformationItem, *model.TunnelUpdate, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Setup Request Transfer")
 
 	var qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem
 
 	respData, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceSetupRequestRaw)
 	if err != nil {
-		return qosFlowPerTNLInformationItem, err
+		return qosFlowPerTNLInformationItem, nil, err
 	}
 
-	if err := ie.UnmarshalBinary(respData, &qosFlowPerTNLInformationItem); err != nil {
-		return qosFlowPerTNLInformationItem, fmt.Errorf("error unmarshal qos flow per tnl information item: %v", err)
+	response, err := parseXnDcResponse(respData)
+	if err != nil {
+		return qosFlowPerTNLInformationItem, nil, err
+	}
+	if err := ie.UnmarshalBinary(response.Data, &qosFlowPerTNLInformationItem); err != nil {
+		return qosFlowPerTNLInformationItem, nil, fmt.Errorf("error unmarshal qos flow per tnl information item: %v", err)
 	}
 	g.XnLog.Tracef("Get QoS Flow per TNL Information Item: %+v", qosFlowPerTNLInformationItem)
 
+	dcRanDataPlane := response.tunnelUpdate()
+	if dcRanDataPlane == nil {
+		return qosFlowPerTNLInformationItem, nil, fmt.Errorf("secondary gNB did not give its RAN data plane address")
+	}
+
 	g.XnLog.Infoln("XN PDU Session Resource Setup Request Transfer completed")
-	return qosFlowPerTNLInformationItem, nil
+	return qosFlowPerTNLInformationItem, dcRanDataPlane, nil
 }
 
-func (g *Gnb) xnPduSessionResourceModifyIndication(peer xnPeer, imsi string, ngapPduSessionResourceModifyIndicationRaw []byte) ([]byte, error) {
+// xnPduSessionResourceModifyIndication sends the modify indication to the secondary gNB, and returns the indication to send to the AMF:
+// on deactivation (2 -> 1) the same indication as the request, on activation (1 -> 2) the indication with the secondary tunnel.
+// On activation it also returns the secondary gNB's RAN data plane address for the UE.
+func (g *Gnb) xnPduSessionResourceModifyIndication(peer xnPeer, imsi string, ngapPduSessionResourceModifyIndicationRaw []byte) ([]byte, *model.TunnelUpdate, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Modify Indication Transfer")
 
-	// if the modify is from 2 -> 1, here will read the same pdu as the request
-	// if the modify is from 1 -> 2, here will read the appended pdu with secondary tunnel information
 	respData, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceModifyIndicationRaw)
 	if err != nil {
-		return respData, err
+		return nil, nil, err
+	}
+
+	response, err := parseXnDcResponse(respData)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	g.XnLog.Infoln("XN PDU Session Resource Modify Indication Transfer completed")
-	return respData, nil
+	return response.Data, response.tunnelUpdate(), nil
 }
 
 func (g *Gnb) xnPduSessionResourceModifyConfirm(peer xnPeer, imsi string, ngapPduSessionResourceModifyConfirmRaw []byte) ([]byte, error) {

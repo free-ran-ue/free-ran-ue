@@ -202,7 +202,7 @@ export default function GnbInfo() {
         targetLabel="Secondary gNB"
         submitLabel="Activate DC"
         submittingLabel="Activating..."
-        hint="Select the gNB that the UE's nrdc.dcRanDataPlane points to, the UE connects its secondary data plane there."
+        hint="Any online gNB with Xn enabled can be selected as the secondary gNB."
         sourceGnb={gnb}
         imsi={nrdcImsi || ''}
         submitting={nrdcSubmitting}

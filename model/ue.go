@@ -58,13 +58,8 @@ type PduSessionIE struct {
 	Snssai SnssaiIE `yaml:"snssai" valid:"required"`
 }
 
+// NrdcIE is the UE NR-DC configuration. Whether NR-DC is on and where the secondary gNB data plane is
+// are decided by the gNB, which sends them to the UE in the tunnel update message.
 type NrdcIE struct {
-	Enable             bool          `yaml:"enable" valid:"required"`
-	DcRanDataPlane     DcDataPlaneIE `yaml:"dcRanDataPlane" valid:"required"`
-	DcLocalDataPlaneIp string        `yaml:"dcLocalDataPlaneIp"`
-}
-
-type DcDataPlaneIE struct {
-	Ip   string `yaml:"ip" valid:"required"`
-	Port int    `yaml:"port" valid:"required"`
+	DcLocalDataPlaneIp string `yaml:"dcLocalDataPlaneIp"`
 }

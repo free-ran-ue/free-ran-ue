@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/free5gc/nas/ie"
 	ngapIe "github.com/free5gc/ngap/ie"
 )
@@ -99,6 +100,10 @@ type RanUe struct {
 	// or the source gNB while an incoming handover completes. nil means the config Xn peer (static NRDC only).
 	xnPeer    *xnPeer
 	xnPeerMtx sync.Mutex
+
+	// dcRanDataPlane is the RAN data plane address of the NRDC secondary gNB, sent to the UE in the tunnel update message
+	dcRanDataPlane    *model.TunnelUpdate
+	dcRanDataPlaneMtx sync.Mutex
 
 	pathSwitchResultChan chan error
 	handoverReleaseChan  chan error
@@ -285,6 +290,18 @@ func (r *RanUe) TryLockNrdcModify() bool {
 
 func (r *RanUe) UnlockNrdcModify() {
 	r.nrdcModifyMtx.Unlock()
+}
+
+func (r *RanUe) GetDcRanDataPlane() *model.TunnelUpdate {
+	r.dcRanDataPlaneMtx.Lock()
+	defer r.dcRanDataPlaneMtx.Unlock()
+	return r.dcRanDataPlane
+}
+
+func (r *RanUe) SetDcRanDataPlane(dcRanDataPlane *model.TunnelUpdate) {
+	r.dcRanDataPlaneMtx.Lock()
+	defer r.dcRanDataPlaneMtx.Unlock()
+	r.dcRanDataPlane = dcRanDataPlane
 }
 
 func (r *RanUe) IsNrdcActivated() bool {

@@ -3,12 +3,14 @@ package gnb
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"strconv"
 	"time"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/free-ran-ue/util"
 	"github.com/free5gc/ngap/aper"
 	"github.com/free5gc/ngap/ie"
@@ -144,6 +146,54 @@ func (g *Gnb) xnRoundTrip(peer xnPeer, imsi string, payload []byte) (respData []
 	return respPdu.Data, nil
 }
 
+// xnDcResponse is the secondary gNB's Xn reply to an NR-DC setup request (static PDUSessionResourceSetupRequest or
+// dynamic PDUSessionResourceModifyIndication). Data is the procedure payload. When the secondary gNB accepts the UE,
+// it also gives its RAN data plane address, which the master gNB passes to the UE in the tunnel update message.
+type xnDcResponse struct {
+	Data             []byte `json:"data"`
+	RanDataPlaneIp   string `json:"ranDataPlaneIp,omitempty"`
+	RanDataPlanePort int    `json:"ranDataPlanePort,omitempty"`
+}
+
+// tunnelUpdate returns the secondary gNB's RAN data plane address for the UE, or nil if the reply has none.
+func (r xnDcResponse) tunnelUpdate() *model.TunnelUpdate {
+	if r.RanDataPlaneIp == "" || r.RanDataPlanePort == 0 {
+		return nil
+	}
+	return &model.TunnelUpdate{DcRanDataPlaneIp: r.RanDataPlaneIp, DcRanDataPlanePort: r.RanDataPlanePort}
+}
+
+// writeXnDcResponse replies an xnDcResponse to the master gNB, with this gNB's RAN data plane address if withDataPlane.
+func (g *Gnb) writeXnDcResponse(conn net.Conn, imsi string, data []byte, withDataPlane bool) error {
+	response := xnDcResponse{Data: data}
+	if withDataPlane {
+		response.RanDataPlaneIp, response.RanDataPlanePort = g.ranDataPlaneIp, g.ranDataPlanePort
+	}
+	responseJson, err := json.Marshal(response)
+	if err != nil {
+		return fmt.Errorf("error marshal xn dc response: %v", err)
+	}
+	xnPduBytes, err := NewXnPdu(imsi, responseJson).Marshal()
+	if err != nil {
+		return fmt.Errorf("error marshal xn pdu: %v", err)
+	}
+	n, err := conn.Write(xnPduBytes)
+	if err != nil {
+		return fmt.Errorf("error write xn dc response: %v", err)
+	}
+	g.XnLog.Tracef("Sent %d bytes of XN DC response", n)
+	return nil
+}
+
+// parseXnDcResponse decodes the secondary gNB's reply to an NR-DC setup request.
+func parseXnDcResponse(data []byte) (xnDcResponse, error) {
+	var response xnDcResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return response, fmt.Errorf("error unmarshal xn dc response: %v", err)
+	}
+	return response, nil
+}
+
 func xnInterfaceProcessor(conn net.Conn, g *Gnb) {
 	buffer := make([]byte, 4096)
 	n, err := conn.Read(buffer)
@@ -264,19 +314,10 @@ func xnPduSessionResourceSetupProcessor(g *Gnb, conn net.Conn, imsi string, msg 
 		return
 	}
 
-	xnPdu := NewXnPdu(imsi, dcQosFlowPerTNLInformationMarshal)
-	xnPduBytes, err := xnPdu.Marshal()
-	if err != nil {
-		g.XnLog.Warnf("Error marshal xn pdu: %v", err)
-		return
-	}
-
-	n, err := conn.Write(xnPduBytes)
-	if err != nil {
+	if err := g.writeXnDcResponse(conn, imsi, dcQosFlowPerTNLInformationMarshal, true); err != nil {
 		g.XnLog.Warnf("Error write dc qos flow per tnl information: %v", err)
 		return
 	}
-	g.XnLog.Tracef("Sent %d bytes of DC QoS Flow per TNL Information to XN", n)
 	g.XnLog.Debugln("Send DC QoS Flow per TNL Information to XN")
 
 	g.dlTeidToUe.Store(hex.EncodeToString(xnUe.GetDlTeid()), xnUe)
@@ -295,19 +336,10 @@ func xnPduSessionResourceModifyIndicationProcessor(g *Gnb, conn net.Conn, imsi s
 	if xnReleaseUeProcessor(g, conn, imsi) {
 		g.XnLog.Infof("XnUe released for imsi: %s", imsi)
 
-		xnPdu := NewXnPdu(imsi, ngapRaw)
-		xnPduBytes, err := xnPdu.Marshal()
-		if err != nil {
-			g.XnLog.Warnf("Error marshal xn pdu: %v", err)
-			return
-		}
-
-		n, err := conn.Write(xnPduBytes)
-		if err != nil {
+		if err := g.writeXnDcResponse(conn, imsi, ngapRaw, false); err != nil {
 			g.XnLog.Warnf("Error write ngap pdu: %v", err)
 			return
 		}
-		g.XnLog.Tracef("Sent %d bytes of NGAP PDU Session Resource Modify Indication to XN", n)
 		g.XnLog.Debugln("Send NGAP PDU Session Resource Modify Indication to XN")
 
 		return
@@ -370,19 +402,10 @@ func xnPduSessionResourceModifyIndicationProcessor(g *Gnb, conn net.Conn, imsi s
 		return
 	}
 
-	xnPdu := NewXnPdu(imsi, ngapPdu)
-	xnPduBytes, err := xnPdu.Marshal()
-	if err != nil {
-		g.XnLog.Warnf("Error marshal xn pdu: %v", err)
-		return
-	}
-
-	n, err := conn.Write(xnPduBytes)
-	if err != nil {
+	if err := g.writeXnDcResponse(conn, imsi, ngapPdu, true); err != nil {
 		g.XnLog.Warnf("Error write ngap pdu: %v", err)
 		return
 	}
-	g.XnLog.Tracef("Sent %d bytes of NGAP PDU Session Resource Modify Indication to XN", n)
 	g.XnLog.Debugln("Send NGAP PDU Session Resource Modify Indication to XN")
 }
 

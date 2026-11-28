@@ -57,6 +57,8 @@ type dcRanDataPlane struct {
 	port int
 }
 
+// nrdc is the NR-DC state of the UE. It is driven by the master gNB: the tunnel update message turns it on with the
+// secondary gNB's RAN data plane address, and turns it off without one.
 type nrdc struct {
 	enable bool
 	dcRanDataPlane
@@ -184,11 +186,6 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 		},
 
 		nrdc: nrdc{
-			enable: config.Ue.Nrdc.Enable,
-			dcRanDataPlane: dcRanDataPlane{
-				ip:   config.Ue.Nrdc.DcRanDataPlane.Ip,
-				port: config.Ue.Nrdc.DcRanDataPlane.Port,
-			},
 			dcLocalDataPlaneIp: config.Ue.Nrdc.DcLocalDataPlaneIp,
 			specifiedFlow:      make([]string, 0),
 			rwLock:             sync.RWMutex{},
@@ -317,21 +314,6 @@ func (u *Ue) connectToRanDataPlane() error {
 		return fmt.Errorf("error send initial packet: %+v", err)
 	}
 	u.RanLog.Debugln("Sent initial packet to RAN data plane UDP server")
-
-	if u.isNrdcEnabled() {
-		conn, err := util.UdpDialWithOptionalLocalAddress(u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port, u.nrdc.dcLocalDataPlaneIp)
-		if err != nil {
-			return err
-		}
-		u.dcRanDataPlaneConn = conn
-		u.RanLog.Debugln("Dial UDP to DC RAN data plane success")
-
-		_, err = u.dcRanDataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi))
-		if err != nil {
-			return fmt.Errorf("error send initial packet: %+v", err)
-		}
-		u.RanLog.Debugln("Sent initial packet to DC RAN data plane UDP server")
-	}
 
 	u.RanLog.Infof("Connected to RAN data plane: %s:%d", u.ranDataPlaneIp, u.ranDataPlanePort)
 	return nil
@@ -642,8 +624,8 @@ func (u *Ue) waitForRanMessage(ctx context.Context, wg *sync.WaitGroup) {
 
 		ranMessage := string(buffer[:n])
 		switch {
-		case ranMessage == constant.UE_TUNNEL_UPDATE:
-			go u.updateDataPlane()
+		case strings.HasPrefix(ranMessage, constant.UE_TUNNEL_UPDATE):
+			go u.updateDataPlane(strings.TrimSpace(strings.TrimPrefix(ranMessage, constant.UE_TUNNEL_UPDATE)))
 		case strings.HasPrefix(ranMessage, constant.UE_HANDOVER_COMMAND):
 			if err := u.handleHandoverCommand(strings.TrimSpace(strings.TrimPrefix(ranMessage, constant.UE_HANDOVER_COMMAND))); err != nil {
 				u.RanLog.Errorf("Error handle handover command: %+v", err)
@@ -701,27 +683,6 @@ func (u *Ue) setupTunnelDevice() error {
 	u.readFromRan = make(chan []byte, 2)
 	go u.readFromRanDataPlane(u.getRanDataPlaneConn())
 	u.TunLog.Debugln("Read from RAN started")
-
-	if u.isNrdcEnabled() {
-		go func() {
-			buffer := make([]byte, 4096)
-			for {
-				n, err := u.dcRanDataPlaneConn.Read(buffer)
-				if err != nil {
-					if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-						u.TunLog.Debugln("DC RAN data plane connection closed")
-						return
-					}
-					u.RanLog.Errorf("Error read from dc ran data plane: %+v", err)
-				}
-
-				tmp := make([]byte, n)
-				copy(tmp, buffer[:n])
-				u.readFromRan <- tmp
-			}
-		}()
-		u.TunLog.Debugln("Read from DC RAN data plane started")
-	}
 
 	u.TunLog.Infof("UE tunnel device setup as %s", u.ueTunnelDeviceName)
 	return nil
@@ -819,56 +780,66 @@ HANDLE_DATA_PLANE_FINISH:
 	wg.Done()
 }
 
-func (u *Ue) updateDataPlane() {
+// updateDataPlane handles the tunnel update message from the master gNB. A payload with the secondary gNB's RAN data
+// plane address turns NR-DC on, an empty payload turns it off.
+func (u *Ue) updateDataPlane(payload string) {
 	u.TunLog.Infoln("Updating data plane")
 
 	u.rwLock.Lock()
 	defer u.rwLock.Unlock()
 
-	if !u.nrdc.enable {
-		conn, err := util.UdpDialWithOptionalLocalAddress(u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port, u.nrdc.dcLocalDataPlaneIp)
-		if err != nil {
-			u.TunLog.Errorf("Error connect to dc ran data plane: %+v", err)
+	if payload == "" {
+		if !u.nrdc.enable {
+			u.TunLog.Warnln("NRDC is already off, ignore tunnel update")
 			return
 		}
-		u.dcRanDataPlaneConn = conn
-
-		_, err = u.dcRanDataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi))
-		if err != nil {
-			u.TunLog.Errorf("Error send initial packet: %+v", err)
-			return
-		}
-		u.RanLog.Debugln("Sent initial packet to DC RAN data plane UDP server")
-
-		go func() {
-			buffer := make([]byte, 4096)
-			for {
-				n, err := u.dcRanDataPlaneConn.Read(buffer)
-				if err != nil {
-					if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-						u.TunLog.Debugln("DC RAN data plane connection closed")
-						return
-					}
-					u.RanLog.Errorf("Error read from dc ran data plane: %+v", err)
-				}
-
-				tmp := make([]byte, n)
-				copy(tmp, buffer[:n])
-				u.readFromRan <- tmp
-			}
-		}()
-		u.TunLog.Debugln("Read from DC RAN data plane started")
-
-		u.nrdc.enable = true
-		u.TunLog.Infoln("Data plane is updated to NRDC mode")
-	} else {
 		if err := u.dcRanDataPlaneConn.Close(); err != nil {
 			u.UeLog.Errorf("Error closing DC RAN connection: %v", err)
 		}
 
 		u.nrdc.enable = false
 		u.TunLog.Infoln("Data plane is updated to non-NRDC mode")
+		return
 	}
+
+	if u.nrdc.enable {
+		u.TunLog.Warnln("NRDC is already on, ignore tunnel update")
+		return
+	}
+
+	var tunnelUpdate model.TunnelUpdate
+	if err := json.Unmarshal([]byte(payload), &tunnelUpdate); err != nil {
+		u.TunLog.Errorf("Error unmarshal tunnel update: %+v", err)
+		return
+	}
+	if tunnelUpdate.DcRanDataPlaneIp == "" || tunnelUpdate.DcRanDataPlanePort == 0 {
+		u.TunLog.Errorf("Incomplete tunnel update: %+v", tunnelUpdate)
+		return
+	}
+	u.nrdc.dcRanDataPlane = dcRanDataPlane{ip: tunnelUpdate.DcRanDataPlaneIp, port: tunnelUpdate.DcRanDataPlanePort}
+	u.TunLog.Debugf("DC RAN data plane: %s:%d", u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port)
+
+	conn, err := util.UdpDialWithOptionalLocalAddress(u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port, u.nrdc.dcLocalDataPlaneIp)
+	if err != nil {
+		u.TunLog.Errorf("Error connect to dc ran data plane: %+v", err)
+		return
+	}
+	u.dcRanDataPlaneConn = conn
+
+	_, err = u.dcRanDataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi))
+	if err != nil {
+		u.TunLog.Errorf("Error send initial packet: %+v", err)
+		return
+	}
+	u.RanLog.Debugln("Sent initial packet to DC RAN data plane UDP server")
+
+	if !u.ignoreSetupTunnel {
+		go u.readFromRanDataPlane(conn)
+		u.TunLog.Debugln("Read from DC RAN data plane started")
+	}
+
+	u.nrdc.enable = true
+	u.TunLog.Infof("Data plane is updated to NRDC mode with DC RAN data plane %s:%d", u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port)
 }
 
 func (u *Ue) GetRanDataPlaneConn() net.Conn {
