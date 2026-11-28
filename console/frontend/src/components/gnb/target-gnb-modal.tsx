@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import Modal from '../modal/modal'
-import styles from '../modal/modal.module.css'
+import styles from './gnb-modal.module.css'
 import { useGnb } from '../../context/gnbContext'
 import type { GnbWithConnection } from '../../context/gnbContext'
+import { IconArrowRight, IconPhone, IconTower } from '../icons/icons'
 
 type GnbEntry = GnbWithConnection
 
@@ -10,10 +12,10 @@ interface TargetGnbModalProps {
   isOpen: boolean
   onClose: () => void
   title: string
+  icon?: ReactNode
   sourceLabel: string
   targetLabel: string
   submitLabel: string
-  submittingLabel: string
   hint: string
   sourceGnb: GnbEntry
   imsi: string
@@ -22,7 +24,7 @@ interface TargetGnbModalProps {
 }
 
 // xnTargetIssue tells why a gNB cannot be the Xn target (handover target or NRDC secondary) of the source gNB.
-export function xnTargetIssue(source: GnbEntry, target: GnbEntry): string | null {
+function xnTargetIssue(source: GnbEntry, target: GnbEntry): string | null {
   if (target.status !== 'online') return 'offline'
   if (!source.gnbInfo?.xnInterface?.enable) return 'Xn disabled on this gNB'
   if (!target.gnbInfo?.xnInterface?.enable) return 'Xn disabled'
@@ -30,7 +32,7 @@ export function xnTargetIssue(source: GnbEntry, target: GnbEntry): string | null
 }
 
 export default function TargetGnbModal({
-  isOpen, onClose, title, sourceLabel, targetLabel, submitLabel, submittingLabel, hint,
+  isOpen, onClose, title, icon, sourceLabel, targetLabel, submitLabel, hint,
   sourceGnb, imsi, submitting, onSubmit
 }: TargetGnbModalProps) {
   const { gnbList } = useGnb()
@@ -54,42 +56,70 @@ export default function TargetGnbModal({
       isOpen={isOpen}
       onClose={onClose}
       title={title}
+      subtitle={hint}
+      icon={icon}
       onSubmit={() => target && onSubmit(target)}
-      submitLabel={submitting ? submittingLabel : submitLabel}
-      submitDisabled={!target || submitting}
+      submitLabel={submitLabel}
+      submitDisabled={!target}
+      submitting={submitting}
     >
-      <div className={styles.formGroup}>
-        <label className={styles.label}>UE</label>
-        <div className={styles.value}>{imsi}</div>
-      </div>
-      <div className={styles.formGroup}>
-        <label className={styles.label}>{sourceLabel}</label>
-        <div className={styles.value}>
-          {sourceGnb.gnbInfo?.gnbName} ({sourceGnb.gnbInfo?.gnbId})
+      <div className={styles.route}>
+        <div className={styles.routeNode}>
+          <span className={styles.routeIcon}><IconPhone size={16} /></span>
+          <div>
+            <div className={styles.routeLabel}>UE</div>
+            <div className="mono">{imsi}</div>
+          </div>
+        </div>
+        <div className={styles.routeNode}>
+          <span className={styles.routeIcon}><IconTower size={16} /></span>
+          <div>
+            <div className={styles.routeLabel}>{sourceLabel}</div>
+            <div>{sourceGnb.gnbInfo?.gnbName} <span className={styles.dim}>{sourceGnb.gnbInfo?.gnbId}</span></div>
+          </div>
+        </div>
+        <span className={styles.routeArrow}><IconArrowRight size={16} /></span>
+        <div className={`${styles.routeNode} ${target ? styles.routeTarget : ''}`}>
+          <span className={styles.routeIcon}><IconTower size={16} /></span>
+          <div>
+            <div className={styles.routeLabel}>{targetLabel}</div>
+            <div>{target ? target.gnbInfo?.gnbName : <span className={styles.dim}>select below</span>}</div>
+          </div>
         </div>
       </div>
-      <div className={styles.formGroup}>
-        <label className={styles.label} htmlFor="target-gnb">{targetLabel}</label>
-        {candidates.length === 0 ? (
-          <div className={styles.hint}>No other gNB has been added to the console.</div>
-        ) : (
-          <select
-            id="target-gnb"
-            className={styles.select}
-            value={targetId}
-            onChange={e => setTargetId(e.target.value)}
-            disabled={submitting}
-          >
-            {!target && <option value="">Select a {targetLabel}</option>}
-            {candidates.map(({ gnb, issue }) => (
-              <option key={gnb.gnbInfo?.gnbId} value={gnb.gnbInfo?.gnbId} disabled={issue !== null}>
-                {gnb.gnbInfo?.gnbName} ({gnb.gnbInfo?.gnbId}) - {gnb.connection?.ip}:{gnb.connection?.port}
-                {issue ? ` [${issue}]` : ''}
-              </option>
-            ))}
-          </select>
+
+      <div role="radiogroup" aria-label={targetLabel} className={styles.options}>
+        <div className={styles.optionsLabel}>Choose {targetLabel}</div>
+        {candidates.length === 0 && (
+          <div className={styles.noOption}>No other gNB has been added to the console.</div>
         )}
-        <div className={styles.hint}>{hint}</div>
+        {candidates.map(({ gnb, issue }) => {
+          const id = gnb.gnbInfo?.gnbId || ''
+          const selected = id === targetId && issue === null
+          return (
+            <label
+              key={id}
+              className={`${styles.option} ${selected ? styles.optionSelected : ''} ${issue ? styles.optionDisabled : ''}`}
+            >
+              <input
+                type="radio"
+                name="target-gnb"
+                value={id}
+                checked={selected}
+                disabled={issue !== null || submitting}
+                onChange={() => setTargetId(id)}
+              />
+              <span className={styles.radio} />
+              <span className={styles.optionBody}>
+                <span className={styles.optionName}>
+                  {gnb.gnbInfo?.gnbName} <span className={styles.dim}>{id}</span>
+                </span>
+                <span className="mono">{gnb.connection?.ip}:{gnb.connection?.port}</span>
+              </span>
+              {issue && <span className={styles.issue}>{issue}</span>}
+            </label>
+          )
+        })}
       </div>
     </Modal>
   )
