@@ -9,7 +9,7 @@ import { gnbApi } from '../apiCfg'
 import { useNotifications } from '../hooks/useNotifications'
 import ErrorBox from '../components/errorBox/errorBox'
 import SuccessBox from '../components/successBox/successBox'
-import HandoverModal from '../components/gnb/handover-modal'
+import TargetGnbModal from '../components/gnb/target-gnb-modal'
 import type { GnbWithConnection } from '../context/gnbContext'
 
 export default function GnbInfo() {
@@ -21,6 +21,36 @@ export default function GnbInfo() {
   const gnb = gnbList.find(gnb => gnb.gnbInfo?.gnbId === gnbId)
   const [handoverImsi, setHandoverImsi] = useState<string | null>(null)
   const [handoverSubmitting, setHandoverSubmitting] = useState(false)
+  const [nrdcImsi, setNrdcImsi] = useState<string | null>(null)
+  const [nrdcSubmitting, setNrdcSubmitting] = useState(false)
+
+  const authOptions = () => ({
+    headers: {
+      'Authorization': localStorage.getItem('token')
+    }
+  })
+
+  const handleApiError = (error: any, fallback: string) => {
+    addError(error.response?.data?.message || fallback)
+    if (error.response?.status === 401) {
+      setTimeout(() => {
+        navigate('/login')
+      }, 2000)
+    }
+  }
+
+  // getXnDialTarget returns the Xn listen address of the target gNB, which the source gNB dials.
+  const getXnDialTarget = async (target: GnbWithConnection) => {
+    const response = await gnbApi.apiConsoleGnbXnPost({
+      ip: target.connection?.ip || '',
+      port: target.connection?.port || 0
+    }, authOptions())
+    const xn = response.data.xnInterface
+    if (!xn?.enable || !xn.listenIp || !xn.listenPort) {
+      throw new Error(`Xn interface is not enabled on gNB ${target.gnbInfo?.gnbName}`)
+    }
+    return { xnDialIp: xn.listenIp, xnDialPort: xn.listenPort }
+  }
 
   const updateGnb = async () => {
     for (const gnb of gnbList) {
@@ -48,32 +78,6 @@ export default function GnbInfo() {
     }
   }
 
-  const handleChangeNrdcIndicator = async (gnbId: string, ip: string, port: number, imsi: string, indicator: boolean) => {
-    try {
-      const response = await gnbApi.apiConsoleGnbUeNrdcPost({
-        ip: ip,
-        port: port,
-        imsi: imsi
-      }, {
-        headers: {
-          'Authorization': localStorage.getItem('token')
-        }
-      })
-
-      updateUeNrdcIndicator(gnbId, imsi, !indicator)
-      updateGnb()
-
-      addSuccess(response.data.message || 'UE DC-status changed successfully')
-    } catch (error: any) {
-      addError(error.response?.data?.message || 'Failed to change UE DC-status')
-      if (error.response?.status === 401) {
-        setTimeout(() => {
-          navigate('/login')
-        }, 2000)
-      }
-    }
-  }
-
   const openHandover = (imsi: string) => {
     updateGnb()
     setHandoverImsi(imsi)
@@ -82,31 +86,68 @@ export default function GnbInfo() {
   const handleHandover = async (source: GnbWithConnection, imsi: string, target: GnbWithConnection) => {
     setHandoverSubmitting(true)
     try {
-      const response = await gnbApi.apiConsoleGnbUeHandoverPost({
+      const xnDialTarget = await getXnDialTarget(target)
+      const response = await gnbApi.apiConsoleGnbUeHandoverTargetPost({
         ip: source.connection?.ip || '',
         port: source.connection?.port || 0,
         imsi: imsi,
-        targetIp: target.connection?.ip || '',
-        targetPort: target.connection?.port || 0
-      }, {
-        headers: {
-          'Authorization': localStorage.getItem('token')
-        }
-      })
+        ...xnDialTarget
+      }, authOptions())
 
       addSuccess(response.data.message || `UE ${imsi} handed over to ${target.gnbInfo?.gnbName}`)
       setHandoverImsi(null)
     } catch (error: any) {
-      addError(error.response?.data?.message || `Failed to hand over UE ${imsi}`)
-      if (error.response?.status === 401) {
-        setTimeout(() => {
-          navigate('/login')
-        }, 2000)
-      }
+      handleApiError(error, error.message || `Failed to hand over UE ${imsi}`)
     } finally {
       setHandoverSubmitting(false)
       updateGnb()
     }
+  }
+
+  // NRDC on: the secondary gNB chosen in the modal is passed as the Xn dial target
+  const handleNrdcActivate = async (source: GnbWithConnection, imsi: string, secondary: GnbWithConnection) => {
+    setNrdcSubmitting(true)
+    try {
+      const xnDialTarget = await getXnDialTarget(secondary)
+      const response = await gnbApi.apiConsoleGnbUeNrdcTargetPost({
+        ip: source.connection?.ip || '',
+        port: source.connection?.port || 0,
+        imsi: imsi,
+        ...xnDialTarget
+      }, authOptions())
+
+      updateUeNrdcIndicator(source.gnbInfo?.gnbId || '', imsi, true)
+      addSuccess(response.data.message || `UE ${imsi} DC activated with ${secondary.gnbInfo?.gnbName}`)
+      setNrdcImsi(null)
+    } catch (error: any) {
+      handleApiError(error, error.message || `Failed to activate DC of UE ${imsi}`)
+    } finally {
+      setNrdcSubmitting(false)
+      updateGnb()
+    }
+  }
+
+  // NRDC off: the source gNB releases the secondary gNB bound to the UE, no target is needed
+  const handleNrdcDeactivate = async (source: GnbWithConnection, imsi: string) => {
+    try {
+      const response = await gnbApi.apiConsoleGnbUeNrdcPost({
+        ip: source.connection?.ip || '',
+        port: source.connection?.port || 0,
+        imsi: imsi
+      }, authOptions())
+
+      updateUeNrdcIndicator(source.gnbInfo?.gnbId || '', imsi, false)
+      addSuccess(response.data.message || `UE ${imsi} DC deactivated`)
+    } catch (error: any) {
+      handleApiError(error, `Failed to deactivate DC of UE ${imsi}`)
+    } finally {
+      updateGnb()
+    }
+  }
+
+  const openNrdc = (imsi: string) => {
+    updateGnb()
+    setNrdcImsi(imsi)
   }
 
   if (!gnb) {
@@ -139,13 +180,33 @@ export default function GnbInfo() {
         onClose={removeNotification}
         duration={5000}
       />
-      <HandoverModal
+      <TargetGnbModal
         isOpen={handoverImsi !== null}
         onClose={() => { if (!handoverSubmitting) setHandoverImsi(null) }}
+        title="Xn Handover"
+        sourceLabel="Source gNB"
+        targetLabel="Target gNB"
+        submitLabel="Handover"
+        submittingLabel="Handing over..."
+        hint="Any online gNB with Xn enabled can be selected. The UE must be in single connection."
         sourceGnb={gnb}
         imsi={handoverImsi || ''}
         submitting={handoverSubmitting}
         onSubmit={target => handleHandover(gnb, handoverImsi!, target)}
+      />
+      <TargetGnbModal
+        isOpen={nrdcImsi !== null}
+        onClose={() => { if (!nrdcSubmitting) setNrdcImsi(null) }}
+        title="Dual Connectivity"
+        sourceLabel="Master gNB"
+        targetLabel="Secondary gNB"
+        submitLabel="Activate DC"
+        submittingLabel="Activating..."
+        hint="Any online gNB with Xn enabled can be selected as the secondary gNB."
+        sourceGnb={gnb}
+        imsi={nrdcImsi || ''}
+        submitting={nrdcSubmitting}
+        onSubmit={secondary => handleNrdcActivate(gnb, nrdcImsi!, secondary)}
       />
       <div className={styles.container}>
         <Sidebar />
@@ -204,7 +265,11 @@ export default function GnbInfo() {
                         <Switch
                           checked={ue.nrdcIndicator || false}
                           onChange={() => {
-                            handleChangeNrdcIndicator(gnb.gnbInfo?.gnbId!, gnb.connection?.ip!, gnb.connection?.port!, ue.imsi!, ue.nrdcIndicator!)
+                            if (ue.nrdcIndicator) {
+                              handleNrdcDeactivate(gnb, ue.imsi!)
+                            } else {
+                              openNrdc(ue.imsi!)
+                            }
                           }}
                         />
                       </td>

@@ -56,19 +56,44 @@ type ConsoleGnbUeNrdcModifyResponse struct {
 	Message string `json:"message"`
 }
 
-type ConsoleGnbUeHandoverRequest struct {
-	Ip   string `json:"ip"`
-	Port int    `json:"port"`
-	Imsi string `json:"imsi"`
-
-	TargetIp   string `json:"targetIp"`
-	TargetPort int    `json:"targetPort"`
-}
-
 type ConsoleGnbUeHandoverResponse struct {
 	Message string `json:"message"`
 }
 
-type GnbUeHandoverRequest struct {
+
+// GnbUeXnTargetRequest is sent to a gNB to trigger an NRDC activation or a handover of a UE
+// towards the Xn dial target in the request.
+type GnbUeXnTargetRequest struct {
+	Imsi       string `json:"imsi"`
+	XnDialIp   string `json:"xnDialIp"`
+	XnDialPort int    `json:"xnDialPort"`
+}
+
+// ConsoleGnbUeXnTargetRequest triggers an NRDC modify or a handover of a UE on the source gNB (ip/port)
+// towards the Xn dial target (xnDialIp/xnDialPort), typically the target gNB's Xn listen address from its xn API.
+type ConsoleGnbUeXnTargetRequest struct {
+	Ip   string `json:"ip"`
+	Port int    `json:"port"`
 	Imsi string `json:"imsi"`
+
+	XnDialIp   string `json:"xnDialIp"`
+	XnDialPort int    `json:"xnDialPort"`
+}
+
+// ConsoleGnbXnRequest asks the console for the Xn listen address of the gNB at ip/port (its API address).
+type ConsoleGnbXnRequest struct {
+	Ip   string `json:"ip"`
+	Port int    `json:"port"`
+}
+
+// ConsoleGnbXnResponse is returned by the gNB xn API (and passed through by the console).
+type ConsoleGnbXnResponse struct {
+	Message     string          `json:"message"`
+	XnInterface GnbXnListenInfo `json:"xnInterface"`
+}
+
+type GnbXnListenInfo struct {
+	Enable     bool   `json:"enable"`
+	ListenIp   string `json:"listenIp"`
+	ListenPort int    `json:"listenPort"`
 }

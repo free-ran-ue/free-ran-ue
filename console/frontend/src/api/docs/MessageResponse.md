@@ -1,4 +1,4 @@
-# ApiConsoleGnbUeHandoverPost200Response
+# MessageResponse
 
 
 ## Properties
@@ -10,9 +10,9 @@ Name | Type | Description | Notes
 ## Example
 
 ```typescript
-import { ApiConsoleGnbUeHandoverPost200Response } from './api';
+import { MessageResponse } from './api';
 
-const instance: ApiConsoleGnbUeHandoverPost200Response = {
+const instance: MessageResponse = {
     message,
 };
 ```

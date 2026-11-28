@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/free-ran-ue/util"
 	"github.com/free5gc/ngap/ie"
 	"github.com/free5gc/ngap/message"
@@ -213,8 +214,11 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		err                          error
 	)
 	if ranUe.IsNrdcActivated() {
-		if qosFlowPerTNLInformationItem, err = g.xnPduSessionResourceSetupRequestTransfer(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
+		var dcRanDataPlane *model.TunnelUpdate
+		if qosFlowPerTNLInformationItem, dcRanDataPlane, err = g.xnPduSessionResourceSetupRequestTransfer(g.resolveXnPeer(ranUe.GetXnPeer()), ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
 			g.XnLog.Warnf("Error xn pdu session resource setup request transfer: %v", err)
+		} else {
+			ranUe.SetDcRanDataPlane(dcRanDataPlane)
 		}
 	}
 
@@ -325,27 +329,24 @@ func (d *ngapDispatcher) pduSessionResourceModifyIndicationProcessor(g *Gnb, msg
 
 	// send confirm to Xm for update xnUE ULTEID
 	if !ranUe.IsNrdcActivated() {
-		if _, err := g.xnPduSessionResourceModifyConfirm(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
+		if _, err := g.xnPduSessionResourceModifyConfirm(g.resolveXnPeer(ranUe.GetXnPeer()), ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
 			g.XnLog.Errorf("Error xn pdu session resource modify confirm: %v", err)
 			return
 		}
 		g.XnLog.Debugln("XN PDU Session Resource Modify Confirm sent")
 	}
 
-	// send modify message to UE
-	modifyMessage := []byte(constant.UE_TUNNEL_UPDATE)
-
-	n, err := ranUe.GetN1Conn().Write(modifyMessage)
-	if err != nil {
-		g.NgapLog.Errorf("Error send modify message to UE: %v", err)
+	// tell the UE to turn NRDC on (with the secondary gNB's data plane address) or off
+	if err := g.sendTunnelUpdate(ranUe, !ranUe.IsNrdcActivated()); err != nil {
+		g.NgapLog.Errorf("Error send tunnel update to UE: %v", err)
 		return
 	}
-	g.NgapLog.Tracef("Sent %d bytes of modify message to UE", n)
-	g.NgapLog.Debugln("Send Modify Message to UE")
 
 	// update ranUe NRDC status
 	if ranUe.IsNrdcActivated() {
 		ranUe.DeactivateNrdc()
+		ranUe.SetXnPeer(nil)
+		ranUe.SetDcRanDataPlane(nil)
 		g.NgapLog.Infof("UE %s NRDC deactivated", ranUe.GetMobileIdentityIMSI())
 	} else {
 		ranUe.ActivateNrdc()

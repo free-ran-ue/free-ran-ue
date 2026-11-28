@@ -1,19 +1,19 @@
-# ApiConsoleGnbRegistrationPostRequest
+# ApiConsoleGnbXnPostRequest
 
 
 ## Properties
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**ip** | **string** |  | [default to undefined]
-**port** | **number** |  | [default to undefined]
+**ip** | **string** | gNB API IP | [default to undefined]
+**port** | **number** | gNB API port | [default to undefined]
 
 ## Example
 
 ```typescript
-import { ApiConsoleGnbRegistrationPostRequest } from './api';
+import { ApiConsoleGnbXnPostRequest } from './api';
 
-const instance: ApiConsoleGnbRegistrationPostRequest = {
+const instance: ApiConsoleGnbXnPostRequest = {
     ip,
     port,
 };

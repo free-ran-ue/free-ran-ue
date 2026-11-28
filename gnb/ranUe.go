@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/free5gc/nas/ie"
 	ngapIe "github.com/free5gc/ngap/ie"
 )
@@ -87,10 +88,22 @@ type RanUe struct {
 	nrdcIndicator    bool
 	nrdcIndicatorMtx sync.Mutex
 
+	// nrdcModifyMtx serializes NRDC modify procedures of the UE, so two toggles cannot bind different secondary gNBs
+	nrdcModifyMtx sync.Mutex
+
 	ueSecurityCapabilities *ngapIe.UESecurityCapabilities
 
 	handoverState    HandoverState
 	handoverStateMtx sync.Mutex
+
+	// xnPeer is the Xn peer bound to this UE by an API trigger: the NRDC secondary gNB while NRDC is active,
+	// or the source gNB while an incoming handover completes. nil means the config Xn peer (static NRDC only).
+	xnPeer    *xnPeer
+	xnPeerMtx sync.Mutex
+
+	// dcRanDataPlane is the RAN data plane address of the NRDC secondary gNB, sent to the UE in the tunnel update message
+	dcRanDataPlane    *model.TunnelUpdate
+	dcRanDataPlaneMtx sync.Mutex
 
 	pathSwitchResultChan chan error
 	handoverReleaseChan  chan error
@@ -256,6 +269,39 @@ func (r *RanUe) CompareAndSetHandoverState(from, to HandoverState) bool {
 	}
 	r.handoverState = to
 	return true
+}
+
+func (r *RanUe) GetXnPeer() *xnPeer {
+	r.xnPeerMtx.Lock()
+	defer r.xnPeerMtx.Unlock()
+	return r.xnPeer
+}
+
+func (r *RanUe) SetXnPeer(peer *xnPeer) {
+	r.xnPeerMtx.Lock()
+	defer r.xnPeerMtx.Unlock()
+	r.xnPeer = peer
+}
+
+// TryLockNrdcModify reserves the UE for one NRDC modify procedure, it returns false if another one is in progress.
+func (r *RanUe) TryLockNrdcModify() bool {
+	return r.nrdcModifyMtx.TryLock()
+}
+
+func (r *RanUe) UnlockNrdcModify() {
+	r.nrdcModifyMtx.Unlock()
+}
+
+func (r *RanUe) GetDcRanDataPlane() *model.TunnelUpdate {
+	r.dcRanDataPlaneMtx.Lock()
+	defer r.dcRanDataPlaneMtx.Unlock()
+	return r.dcRanDataPlane
+}
+
+func (r *RanUe) SetDcRanDataPlane(dcRanDataPlane *model.TunnelUpdate) {
+	r.dcRanDataPlaneMtx.Lock()
+	defer r.dcRanDataPlaneMtx.Unlock()
+	r.dcRanDataPlane = dcRanDataPlane
 }
 
 func (r *RanUe) IsNrdcActivated() bool {

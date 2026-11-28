@@ -36,13 +36,6 @@ ue:
 
   accessType: "3GPP_ACCESS" # 3GPP_ACCESS, NON_3GPP_ACCESS
 
-  nrdc:
-    enable: false
-    dcRanDataPlane:
-      ip: "10.0.3.1"
-      port: 31414
-    dcLocalDataPlaneIp: "10.0.3.2"
-
   ueTunnelDevice: "ueTun"
   ignoreSetupTunnel: false
 

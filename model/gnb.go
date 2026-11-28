@@ -43,8 +43,9 @@ type XnInterfaceIE struct {
 	XnListenIp   string `yaml:"xnListenIp" valid:"required"`
 	XnListenPort int    `yaml:"xnListenPort" valid:"required"`
 
-	XnDialIp   string `yaml:"xnDialIp" valid:"required"`
-	XnDialPort int    `yaml:"xnDialPort" valid:"required"`
+	// XnDialIp/XnDialPort are only required for static NRDC; dynamic NRDC and handover get the Xn dial target from the API trigger
+	XnDialIp   string `yaml:"xnDialIp"`
+	XnDialPort int    `yaml:"xnDialPort"`
 }
 
 type ApiIE struct {

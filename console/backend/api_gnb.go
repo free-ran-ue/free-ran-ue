@@ -3,6 +3,7 @@ package backend
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 
 	"encoding/json"
@@ -98,98 +99,31 @@ func (cs *console) handleConsoleGnbUeNrdcModify(c *gin.Context) {
 	c.Data(response.StatusCode, constant.APPLICATION_JSON, response.Body)
 }
 
-func (cs *console) fetchGnbInfo(ip string, port int) (*model.GnbInfo, error) {
-	uri := fmt.Sprintf("http://%s:%d%s", ip, port, constant.API_REQUEST_GNB_INFO)
-
-	response, err := util.SendHttpRequest(uri, constant.API_REQUEST_GNB_INFO_METHOD, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gNB %s:%d info returned status %d", ip, port, response.StatusCode)
-	}
-
-	var info model.ConsoleGnbInfoResponse
-	if err := json.Unmarshal(response.Body, &info); err != nil {
-		return nil, fmt.Errorf("failed to decode gNB %s:%d info: %v", ip, port, err)
-	}
-	return &info.GnbInfo, nil
-}
-
-func validateHandoverTarget(source, target *model.GnbInfo) error {
-	if source.GnbId == target.GnbId {
-		return fmt.Errorf("target gNB is the same as the source gNB")
-	}
-	if !source.XnInterface.Enable {
-		return fmt.Errorf("xn interface is not enabled on source gNB %s", source.GnbName)
-	}
-	if !target.XnInterface.Enable {
-		return fmt.Errorf("xn interface is not enabled on target gNB %s", target.GnbName)
-	}
-	if source.XnInterface.DialIp != target.XnInterface.ListenIp || source.XnInterface.DialPort != target.XnInterface.ListenPort {
-		return fmt.Errorf("target gNB %s (Xn %s:%d) is not the Xn peer of source gNB %s (Xn peer %s:%d)",
-			target.GnbName, target.XnInterface.ListenIp, target.XnInterface.ListenPort,
-			source.GnbName, source.XnInterface.DialIp, source.XnInterface.DialPort)
-	}
-	return nil
-}
-
-func (cs *console) handleConsoleGnbUeHandover(c *gin.Context) {
+// handleConsoleGnbXn returns the Xn listen address of a gNB, so the frontend can pass it as the Xn dial target of another gNB.
+func (cs *console) handleConsoleGnbXn(c *gin.Context) {
 	if err := authticate(c, cs.jwt.secret); err != nil {
 		cs.AuthLog.Warnln(err)
-		c.JSON(http.StatusUnauthorized, model.ConsoleGnbUeHandoverResponse{
+		c.JSON(http.StatusUnauthorized, model.ConsoleGnbXnResponse{
 			Message: err.Error(),
 		})
 		return
 	}
 
-	var request model.ConsoleGnbUeHandoverRequest
+	var request model.ConsoleGnbXnRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		cs.GnbLog.Warnf("Failed to bind JSON: %v", err)
-		c.JSON(http.StatusBadRequest, model.ConsoleGnbUeHandoverResponse{
+		c.JSON(http.StatusBadRequest, model.ConsoleGnbXnResponse{
 			Message: fmt.Sprintf("Failed to bind JSON: %v", err),
 		})
 		return
 	}
 
-	sourceInfo, err := cs.fetchGnbInfo(request.Ip, request.Port)
-	if err != nil {
-		cs.GnbLog.Warnln(err)
-		c.JSON(http.StatusInternalServerError, model.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("Failed to get source gNB info: %v", err),
-		})
-		return
-	}
-	targetInfo, err := cs.fetchGnbInfo(request.TargetIp, request.TargetPort)
-	if err != nil {
-		cs.GnbLog.Warnln(err)
-		c.JSON(http.StatusInternalServerError, model.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("Failed to get target gNB info: %v", err),
-		})
-		return
-	}
-	if err := validateHandoverTarget(sourceInfo, targetInfo); err != nil {
-		cs.GnbLog.Warnln(err)
-		c.JSON(http.StatusBadRequest, model.ConsoleGnbUeHandoverResponse{
-			Message: err.Error(),
-		})
-		return
-	}
+	uri := fmt.Sprintf("http://%s:%d%s", request.Ip, request.Port, constant.API_REQUEST_GNB_XN)
 
-	body, err := json.Marshal(model.GnbUeHandoverRequest{Imsi: request.Imsi})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("Failed to marshal handover request: %v", err),
-		})
-		return
-	}
-
-	uri := fmt.Sprintf("http://%s:%d%s", request.Ip, request.Port, constant.API_REQUEST_GNB_UE_HANDOVER)
-
-	response, err := util.SendHttpRequest(uri, constant.API_REQUEST_GNB_UE_HANDOVER_METHOD, map[string]string{"Content-Type": constant.APPLICATION_JSON}, body)
+	response, err := util.SendHttpRequest(uri, constant.API_REQUEST_GNB_XN_METHOD, nil, nil)
 	if err != nil {
 		cs.GnbLog.Warnln(err)
-		c.JSON(http.StatusInternalServerError, model.ConsoleGnbUeHandoverResponse{
+		c.JSON(http.StatusInternalServerError, model.ConsoleGnbXnResponse{
 			Message: err.Error(),
 		})
 		return
@@ -202,4 +136,84 @@ func (cs *console) handleConsoleGnbUeHandover(c *gin.Context) {
 	}
 
 	c.Data(response.StatusCode, constant.APPLICATION_JSON, response.Body)
+}
+
+// validateXnDialTarget checks the Xn dial target is an address the source gNB can dial.
+func validateXnDialTarget(ip string, port int) error {
+	if parsed := net.ParseIP(ip); parsed == nil || parsed.IsUnspecified() {
+		return fmt.Errorf("xn dial ip %q is not dialable", ip)
+	}
+	if port <= 0 || port > 65535 {
+		return fmt.Errorf("invalid xn dial port %d", port)
+	}
+	return nil
+}
+
+// forwardXnTargetRequest forwards the request with its Xn dial target to the source gNB's target variant API (path),
+// returning the gNB's response as is.
+func (cs *console) forwardXnTargetRequest(c *gin.Context, path constant.API_PREFIX, method string) {
+	var request model.ConsoleGnbUeXnTargetRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		cs.GnbLog.Warnf("Failed to bind JSON: %v", err)
+		c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("Failed to bind JSON: %v", err)})
+		return
+	}
+	if err := validateXnDialTarget(request.XnDialIp, request.XnDialPort); err != nil {
+		cs.GnbLog.Warnln(err)
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+
+	body, err := json.Marshal(model.GnbUeXnTargetRequest{
+		Imsi:       request.Imsi,
+		XnDialIp:   request.XnDialIp,
+		XnDialPort: request.XnDialPort,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to marshal request: %v", err)})
+		return
+	}
+
+	uri := fmt.Sprintf("http://%s:%d%s", request.Ip, request.Port, path)
+
+	response, err := util.SendHttpRequest(uri, method, map[string]string{"Content-Type": constant.APPLICATION_JSON}, body)
+	if err != nil {
+		cs.GnbLog.Warnln(err)
+		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
+		return
+	}
+
+	for key, values := range response.Headers {
+		for _, value := range values {
+			c.Header(key, value)
+		}
+	}
+
+	c.Data(response.StatusCode, constant.APPLICATION_JSON, response.Body)
+}
+
+// handleConsoleGnbUeNrdcModifyTarget toggles NRDC of a UE with the Xn dial target in the request as the secondary gNB.
+func (cs *console) handleConsoleGnbUeNrdcModifyTarget(c *gin.Context) {
+	if err := authticate(c, cs.jwt.secret); err != nil {
+		cs.AuthLog.Warnln(err)
+		c.JSON(http.StatusUnauthorized, model.ConsoleGnbUeNrdcModifyResponse{
+			Message: err.Error(),
+		})
+		return
+	}
+
+	cs.forwardXnTargetRequest(c, constant.API_REQUEST_GNB_UE_NRDC_TARGET, constant.API_REQUEST_GNB_UE_NRDC_TARGET_METHOD)
+}
+
+// handleConsoleGnbUeHandoverTarget hands a UE over to the Xn dial target in the request, which need not be the source's config Xn peer.
+func (cs *console) handleConsoleGnbUeHandoverTarget(c *gin.Context) {
+	if err := authticate(c, cs.jwt.secret); err != nil {
+		cs.AuthLog.Warnln(err)
+		c.JSON(http.StatusUnauthorized, model.ConsoleGnbUeHandoverResponse{
+			Message: err.Error(),
+		})
+		return
+	}
+
+	cs.forwardXnTargetRequest(c, constant.API_REQUEST_GNB_UE_HANDOVER_TARGET, constant.API_REQUEST_GNB_UE_HANDOVER_TARGET_METHOD)
 }
