@@ -1,0 +1,265 @@
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.tile {
+  --tone: var(--accent);
+  --tone-soft: var(--accent-soft);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 1.1rem 1.2rem;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.tile::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--tone), transparent 80%);
+  opacity: 0.8;
+}
+
+.tile:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+}
+
+.accent {
+  --tone: var(--accent);
+  --tone-soft: var(--accent-soft);
+}
+
+.sand {
+  --tone: var(--sand);
+  --tone-soft: var(--sand-soft);
+}
+
+.ok {
+  --tone: var(--ok);
+  --tone-soft: var(--ok-soft);
+}
+
+.signal {
+  --tone: #7fa6c9;
+  --tone-soft: var(--signal-soft);
+}
+
+.tileTop {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tileLabel {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.tileIcon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius);
+  color: var(--tone);
+  background: var(--tone-soft);
+}
+
+.tileValue {
+  font-family: var(--font-mono);
+  font-size: 2.1rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--text);
+}
+
+.tileTotal {
+  margin-left: 0.35rem;
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.tileHint {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-3);
+  transition: color 0.2s ease;
+}
+
+.tile:hover .tileHint {
+  color: var(--tone);
+}
+
+/* Radio map */
+.map {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 1rem;
+}
+
+.node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 1.25rem 1rem 1rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.node:hover {
+  border-color: var(--signal);
+  background: var(--surface-2);
+}
+
+.antenna {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 0.5rem;
+  border-radius: 50%;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(108, 179, 219, 0.3);
+}
+
+.arc {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid var(--accent);
+  opacity: 0;
+}
+
+.nodeOnline .arc {
+  animation: ripple 3s ease-out infinite;
+}
+
+.nodeOnline .arc:nth-child(2) {
+  animation-delay: 1s;
+}
+
+.nodeOnline .arc:nth-child(3) {
+  animation-delay: 2s;
+}
+
+@keyframes ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+.nodeOffline .antenna {
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.nodeName {
+  font-weight: 650;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.nodeAddr {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-3);
+}
+
+.ues {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  min-height: 22px;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0.35rem 0.5rem;
+}
+
+.ue {
+  display: inline-block;
+  width: 9px;
+  height: 14px;
+  border-radius: 2.5px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.ueDc {
+  background: var(--sand);
+}
+
+.ueXn {
+  background: transparent;
+  box-shadow: 0 0 0 1.5px #7fa6c9 inset;
+}
+
+.noUe {
+  font-size: 0.75rem;
+  color: var(--text-3);
+}
+
+.nodeFoot {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  margin-top: 1.1rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--border);
+  font-size: 0.75rem;
+  color: var(--text-3);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+@media (max-width: 1080px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .tiles {
+    grid-template-columns: 1fr;
+  }
+}

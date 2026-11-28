@@ -1,130 +1,132 @@
-import { Outlet, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
-import styles from './css/gnb.module.css'
-import Sidebar from '../components/sidebar/sidebar'
+import { useNavigate } from 'react-router-dom'
+import styles from './gnb.module.css'
 import Button from '../components/button/button'
 import AddGnbModal from '../components/gnb/add-gnb-modal'
 import { useGnb } from '../context/gnbContext'
-import { gnbApi } from '../apiCfg'
 import { useNotifications } from '../hooks/useNotifications'
-import ErrorBox from '../components/errorBox/errorBox'
-import SuccessBox from '../components/successBox/successBox'
+import { useRefreshGnbs } from '../hooks/useGnbApi'
+import { EmptyState, PageHeader, Pill, StatusBadge } from '../components/ui/ui'
+import { IconArrowRight, IconPlus, IconRefresh, IconTower, IconTrash } from '../components/icons/icons'
 
 export default function Gnb() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
-  const { gnbList, removeGnb, addGnb, setGnbStatus } = useGnb()
-  const { errors, successes, addError, addSuccess, removeNotification } = useNotifications()
+  const { gnbList, removeGnb } = useGnb()
+  const { addSuccess } = useNotifications()
+  const { refresh, refreshing } = useRefreshGnbs()
   const navigate = useNavigate()
 
-  const handleAddGnb = async () => {
-    setIsAddModalOpen(true)
-  }
-
-  const handleUpdateGnb = async () => {
-    let hasError = false
-    for (const gnb of gnbList) {
-      try {
-        const result = await gnbApi.apiConsoleGnbInfoPost({
-          ip: gnb.connection?.ip || '',
-          port: gnb.connection?.port || 0
-        }, {
-          headers: {
-            'Authorization': localStorage.getItem('token')
-          }
-        })
-        addGnb(result.data, gnb.connection || { ip: '', port: 0 })
-      } catch (error: any) {
-        hasError = true
-        addError("gNB " + gnb.gnbInfo?.gnbName + " update failed: " + error.response?.data?.message)
-        if (error.response?.status === 401) {
-          setTimeout(() => {
-            navigate('/login')
-          }, 2000)
-          return
-        } else {
-          setGnbStatus(gnb.gnbInfo?.gnbId || '', 'offline')
-        }
-      }
-    }
-
-    if (!hasError) {
-      addSuccess('gNB updated successfully')
-    }
+  const handleRefresh = async () => {
+    if (await refresh()) addSuccess('gNB updated successfully')
   }
 
   return (
     <>
-      <ErrorBox 
-        errors={errors}
-        onClose={removeNotification}
-        duration={5000}
+      <PageHeader
+        eyebrow="Radio access"
+        title="gNB"
+        description="gNBs registered in this console. Open one to control its UEs."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              icon={<IconRefresh size={16} />}
+              onClick={handleRefresh}
+              loading={refreshing}
+              disabled={gnbList.length === 0}
+            >
+              Refresh
+            </Button>
+            <Button icon={<IconPlus size={16} />} onClick={() => setIsAddModalOpen(true)}>
+              Add gNB
+            </Button>
+          </>
+        }
       />
-      <SuccessBox 
-        successes={successes}
-        onClose={removeNotification}
-        duration={5000}
-      />
-      <div className={styles.container}>
-        <Sidebar />
-        <div className={styles.content}>
-          <div className={styles.header}>
-            <h1>gNB</h1>
-            <div className={styles.headerButtons}>
-              <Button onClick={handleUpdateGnb}>Refresh</Button>
-              <Button onClick={handleAddGnb}>Add gNB</Button>
-            </div>
-          </div>
 
-          <div className={styles.list}>
-            <table className={styles.table}>
-              <thead className={styles.tableHeader}>
-                <tr>
-                  <th>No.</th>
-                  <th>Status</th>
-                  <th>gNB Name</th>
-                  <th>Info</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody className={styles.tableBody}>
-                {gnbList.map((gnb, index) => (
-                  <tr key={gnb.gnbInfo?.gnbId}>
-                    <td>{index + 1}</td>
-                    <td>
-                    <span className={`${styles.status} ${gnb.status === 'online' ? styles.statusOnline : styles.statusOffline}`}>
-                      {gnb.status === 'online' ? 'Online' : 'Offline'}
-                    </span>
-                    </td>
-                    <td>{gnb.gnbInfo?.gnbName}</td>
-                    <td>
-                      <button 
-                        className={`${styles.actionButton} ${styles.infoButton}`}
-                        onClick={() => navigate(`/gnb/${gnb.gnbInfo?.gnbId}`)}
-                      >
-                        View Info
-                      </button>
-                    </td>
-                    <td>
-                      <button 
-                        className={`${styles.actionButton} ${styles.removeButton}`}
-                        onClick={() => removeGnb(gnb.gnbInfo?.gnbId || '')}
-                      >
-                        Remove
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <Outlet />
+      {gnbList.length === 0 ? (
+        <div className={styles.emptyWrap}>
+          <EmptyState
+            icon={<IconTower size={24} />}
+            title="No gNB yet"
+            description="Point the console at a running gNB's API address (IP and port from its config) to register it."
+            action={<Button icon={<IconPlus size={16} />} onClick={() => setIsAddModalOpen(true)}>Add gNB</Button>}
+          />
         </div>
-        <AddGnbModal 
-          isOpen={isAddModalOpen}
-          onClose={() => setIsAddModalOpen(false)}
-        />
-      </div>
+      ) : (
+        <div className={styles.grid}>
+          {gnbList.map(gnb => {
+            const info = gnb.gnbInfo
+            const ranUes = info?.ranUeList || []
+            const dcUes = ranUes.filter(ue => ue.nrdcIndicator).length
+            const online = gnb.status === 'online'
+            return (
+              <article key={info?.gnbId} className={`${styles.card} ${online ? '' : styles.cardOffline}`}>
+                <div className={styles.cardHead}>
+                  <span className={styles.cardIcon}><IconTower size={20} /></span>
+                  <div className={styles.cardTitle}>
+                    <h3>{info?.gnbName || 'Unnamed gNB'}</h3>
+                    <span className="mono">{info?.gnbId}</span>
+                  </div>
+                  <StatusBadge online={online} />
+                </div>
+
+                <dl className={styles.meta}>
+                  <div>
+                    <dt>Address</dt>
+                    <dd className="mono">{gnb.connection?.ip}:{gnb.connection?.port}</dd>
+                  </div>
+                  <div>
+                    <dt>PLMN</dt>
+                    <dd className="mono">{info?.plmnId || '—'}</dd>
+                  </div>
+                </dl>
+
+                <div className={styles.counts}>
+                  <div>
+                    <strong>{ranUes.length}</strong>
+                    <span>RAN UE</span>
+                  </div>
+                  <div>
+                    <strong className={dcUes > 0 ? styles.sand : ''}>{dcUes}</strong>
+                    <span>DC active</span>
+                  </div>
+                  <div>
+                    <strong>{info?.xnUeList?.length || 0}</strong>
+                    <span>Xn UE</span>
+                  </div>
+                </div>
+
+                <div className={styles.cardFoot}>
+                  {info?.xnInterface?.enable
+                    ? <Pill tone="accent" title={`Xn listen ${info.xnInterface.listenIp}:${info.xnInterface.listenPort}`}>Xn enabled</Pill>
+                    : <Pill>Xn disabled</Pill>}
+                  <div className={styles.cardActions}>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      icon={<IconTrash size={15} />}
+                      ariaLabel={`Remove ${info?.gnbName}`}
+                      title="Remove from console"
+                      onClick={() => removeGnb(info?.gnbId || '')}
+                    />
+                    <Button variant="secondary" size="sm" onClick={() => navigate(`/gnb/${info?.gnbId}`)}>
+                      Open <IconArrowRight size={14} />
+                    </Button>
+                  </div>
+                </div>
+              </article>
+            )
+          })}
+
+          <button type="button" className={styles.addCard} onClick={() => setIsAddModalOpen(true)}>
+            <span><IconPlus size={20} /></span>
+            Add another gNB
+          </button>
+        </div>
+      )}
+
+      <AddGnbModal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} />
     </>
   )
 }
