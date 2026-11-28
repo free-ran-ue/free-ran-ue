@@ -895,38 +895,73 @@ func (g *Gnb) processUePduSessionEstablishment(ranUe *RanUe) error {
 	return nil
 }
 
-// processUePduSessionModifyIndication toggles the NRDC state of ranUe.
+// bindNrdcXnPeer decides the Xn peer of an NRDC modify of ranUe.
 // peer is the Xn dial target carried by the trigger. Activation needs it, except on a static NRDC gNB which uses its config Xn peer.
-// On activation the peer is bound to the UE so the following modify confirm and the later deactivation reach the same secondary gNB.
-// On deactivation the bound peer is used, and a non-nil peer must match it.
-func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (err error) {
-	g.NgapLog.Infoln("Processing UE PDU Session Modify Indication")
-
-	secondaryAccepted := false
+// On activation the peer is bound to the UE so the following modify confirm and the later deactivation reach the same secondary gNB,
+// and the returned rollback restores the previous binding. On deactivation the bound peer is used, and a non-nil peer must match it.
+func (g *Gnb) bindNrdcXnPeer(ranUe *RanUe, peer *xnPeer) (xnPeer, func(), error) {
+	rollback := func() {}
 
 	if ranUe.IsNrdcActivated() {
 		if bound := g.resolveXnPeer(ranUe.GetXnPeer()); peer != nil && *peer != bound {
-			return fmt.Errorf("%w: UE %s NRDC secondary gNB is at Xn %s, not %s", errXnPeerMismatch, ranUe.GetMobileIdentityIMSI(), bound, *peer)
+			return xnPeer{}, rollback, fmt.Errorf("%w: UE %s NRDC secondary gNB is at Xn %s, not %s", errXnPeerMismatch, ranUe.GetMobileIdentityIMSI(), bound, *peer)
 		}
 	} else {
 		if peer == nil && !g.staticNrdc {
-			return fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
+			return xnPeer{}, rollback, fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
 		}
 		previous := ranUe.GetXnPeer()
 		ranUe.SetXnPeer(peer)
-		defer func() {
-			// once the secondary gNB has accepted the indication it holds an XnUe for the UE, so keep the binding:
-			// a late modify confirm from the AMF and the later deactivation must still reach it
-			if err != nil && !secondaryAccepted {
-				ranUe.SetXnPeer(previous)
-			}
-		}()
+		rollback = func() { ranUe.SetXnPeer(previous) }
 	}
-	xnPeer := g.resolveXnPeer(ranUe.GetXnPeer())
-	if xnPeer.ip == "" || xnPeer.port == 0 {
-		return fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
+
+	resolved := g.resolveXnPeer(ranUe.GetXnPeer())
+	if resolved.ip == "" || resolved.port == 0 {
+		rollback()
+		return xnPeer{}, func() {}, fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
 	}
-	g.XnLog.Debugf("UE %s NRDC modify uses Xn peer %s", ranUe.GetMobileIdentityIMSI(), xnPeer)
+	return resolved, rollback, nil
+}
+
+// forwardModifyIndicationToSecondary sends the modify indication to the secondary gNB at peer, and returns the indication to send to the AMF.
+// accepted reports whether the secondary gNB has processed the indication, after which it holds (or has released) an XnUe for the UE.
+// On activation it keeps the secondary gNB's RAN data plane address in ranUe for the tunnel update message.
+func (g *Gnb) forwardModifyIndicationToSecondary(ranUe *RanUe, peer xnPeer, indication []byte) (forwarded []byte, accepted bool, err error) {
+	activating := !ranUe.IsNrdcActivated()
+
+	forwarded, dcRanDataPlane, err := g.xnPduSessionResourceModifyIndication(peer, ranUe.GetMobileIdentityIMSI(), indication)
+	if err != nil {
+		g.XnLog.Errorf("Error xn pdu session resource modify indication: %v", err)
+		return nil, false, fmt.Errorf("error xn pdu session resource modify indication: %v", err)
+	}
+	g.XnLog.Tracef("Get pdu session modify indication: %+v", forwarded)
+
+	if activating {
+		if dcRanDataPlane == nil {
+			return nil, true, fmt.Errorf("secondary gNB did not give its RAN data plane address, it may still hold UE %s from an earlier activation", ranUe.GetMobileIdentityIMSI())
+		}
+		ranUe.SetDcRanDataPlane(dcRanDataPlane)
+	}
+	return forwarded, true, nil
+}
+
+// processUePduSessionModifyIndication toggles the NRDC state of ranUe, with the Xn peer decided by bindNrdcXnPeer.
+func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (err error) {
+	g.NgapLog.Infoln("Processing UE PDU Session Modify Indication")
+
+	secondary, rollback, err := g.bindNrdcXnPeer(ranUe, peer)
+	if err != nil {
+		return err
+	}
+	secondaryAccepted := false
+	defer func() {
+		// once the secondary gNB has accepted the indication it holds an XnUe for the UE, so keep the binding:
+		// a late modify confirm from the AMF and the later deactivation must still reach it
+		if err != nil && !secondaryAccepted {
+			rollback()
+		}
+	}()
+	g.XnLog.Debugf("UE %s NRDC modify uses Xn peer %s", ranUe.GetMobileIdentityIMSI(), secondary)
 
 	pduSessionModifyIndicationTransfer, err := getPDUSessionResourceModifyIndicationTransfer(ranUe.GetDlTeid(), g.ranN3Ip, 1)
 	if err != nil {
@@ -941,20 +976,9 @@ func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (e
 	}
 	g.NgapLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
-	activating := !ranUe.IsNrdcActivated()
-	var dcRanDataPlane *model.TunnelUpdate
-	if pduSessionModifyIndication, dcRanDataPlane, err = g.xnPduSessionResourceModifyIndication(xnPeer, ranUe.GetMobileIdentityIMSI(), pduSessionModifyIndication); err != nil {
-		g.XnLog.Errorf("Error xn pdu session resource modify indication: %v", err)
-		return fmt.Errorf("error xn pdu session resource modify indication: %v", err)
+	if pduSessionModifyIndication, secondaryAccepted, err = g.forwardModifyIndicationToSecondary(ranUe, secondary, pduSessionModifyIndication); err != nil {
+		return err
 	}
-	secondaryAccepted = true
-	if activating {
-		if dcRanDataPlane == nil {
-			return fmt.Errorf("secondary gNB did not give its RAN data plane address, it may still hold UE %s from an earlier activation", ranUe.GetMobileIdentityIMSI())
-		}
-		ranUe.SetDcRanDataPlane(dcRanDataPlane)
-	}
-	g.XnLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
 	n, err := g.n2Conn.Write(pduSessionModifyIndication)
 	if err != nil {
