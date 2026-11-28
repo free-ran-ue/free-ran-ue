@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
@@ -60,14 +61,51 @@ func (x *XnPdu) Unmarshal(data []byte) error {
 	return nil
 }
 
+// xnPeer is the Xn address of a peer gNB this gNB dials.
+type xnPeer struct {
+	ip   string
+	port int
+}
+
+func (p xnPeer) String() string {
+	return net.JoinHostPort(p.ip, strconv.Itoa(p.port))
+}
+
+// newXnPeer validates an Xn dial target carried by an API trigger.
+func newXnPeer(ip string, port int) (*xnPeer, error) {
+	if net.ParseIP(ip) == nil {
+		return nil, fmt.Errorf("invalid xn dial ip %q", ip)
+	}
+	if port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid xn dial port %d", port)
+	}
+	return &xnPeer{ip: ip, port: port}, nil
+}
+
+// configXnPeer is the Xn peer from the config (xnInterface.xnDialIp/xnDialPort), used by static NRDC only.
+func (g *Gnb) configXnPeer() xnPeer {
+	return xnPeer{ip: g.xnInterface.xnDialIp, port: g.xnInterface.xnDialPort}
+}
+
+// resolveXnPeer returns peer when set, otherwise the config Xn peer (static NRDC).
+func (g *Gnb) resolveXnPeer(peer *xnPeer) xnPeer {
+	if peer != nil {
+		return *peer
+	}
+	return g.configXnPeer()
+}
+
 // xnRoundTrip dials the XN peer, sends payload wrapped in an XnPdu tagged with imsi, waits up to 5s for a reply, and returns the reply's raw data.
 // It is the shared dial-write-wait-read-close cycle behind every Xn RPC.
-func (g *Gnb) xnRoundTrip(imsi string, payload []byte) (respData []byte, err error) {
-	xnConn, err := util.TcpDialWithOptionalLocalAddress(g.xnInterface.xnDialIp, g.xnInterface.xnDialPort, "")
-	if err != nil {
-		return nil, fmt.Errorf("error dial xn: %v", err)
+func (g *Gnb) xnRoundTrip(peer xnPeer, imsi string, payload []byte) (respData []byte, err error) {
+	if peer.ip == "" || peer.port == 0 {
+		return nil, errNoXnPeer
 	}
-	g.XnLog.Debugf("Dial XN at %s:%d", g.xnInterface.xnDialIp, g.xnInterface.xnDialPort)
+	xnConn, err := util.TcpDialWithOptionalLocalAddress(peer.ip, peer.port, "")
+	if err != nil {
+		return nil, fmt.Errorf("error dial xn %s: %v", peer, err)
+	}
+	g.XnLog.Debugf("Dial XN at %s", peer)
 	defer func() {
 		if closeErr := xnConn.Close(); closeErr != nil && err == nil {
 			err = fmt.Errorf("error close xn connection: %v", closeErr)

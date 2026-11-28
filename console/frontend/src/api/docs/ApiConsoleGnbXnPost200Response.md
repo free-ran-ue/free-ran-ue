@@ -1,4 +1,4 @@
-# ApiConsoleGnbRegistrationPost500Response
+# ApiConsoleGnbXnPost200Response
 
 
 ## Properties
@@ -6,16 +6,16 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **message** | **string** |  | [optional] [default to undefined]
-**gnbInfo** | [**ApiConsoleGnbRegistrationPost400ResponseGnbInfo**](ApiConsoleGnbRegistrationPost400ResponseGnbInfo.md) |  | [optional] [default to undefined]
+**xnInterface** | [**GnbXnListen**](GnbXnListen.md) |  | [optional] [default to undefined]
 
 ## Example
 
 ```typescript
-import { ApiConsoleGnbRegistrationPost500Response } from './api';
+import { ApiConsoleGnbXnPost200Response } from './api';
 
-const instance: ApiConsoleGnbRegistrationPost500Response = {
+const instance: ApiConsoleGnbXnPost200Response = {
     message,
-    gnbInfo,
+    xnInterface,
 };
 ```
 

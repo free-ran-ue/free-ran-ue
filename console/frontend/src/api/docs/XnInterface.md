@@ -8,8 +8,8 @@ Name | Type | Description | Notes
 **enable** | **boolean** |  | [optional] [default to undefined]
 **listenIp** | **string** |  | [optional] [default to undefined]
 **listenPort** | **number** |  | [optional] [default to undefined]
-**dialIp** | **string** |  | [optional] [default to undefined]
-**dialPort** | **number** |  | [optional] [default to undefined]
+**dialIp** | **string** | Config Xn peer, only set on a static NRDC gNB | [optional] [default to undefined]
+**dialPort** | **number** | Config Xn peer, only set on a static NRDC gNB | [optional] [default to undefined]
 
 ## Example
 

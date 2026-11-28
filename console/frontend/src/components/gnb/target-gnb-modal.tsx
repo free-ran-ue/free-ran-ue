@@ -6,33 +6,38 @@ import type { GnbWithConnection } from '../../context/gnbContext'
 
 type GnbEntry = GnbWithConnection
 
-interface HandoverModalProps {
+interface TargetGnbModalProps {
   isOpen: boolean
   onClose: () => void
+  title: string
+  sourceLabel: string
+  targetLabel: string
+  submitLabel: string
+  submittingLabel: string
+  hint: string
   sourceGnb: GnbEntry
   imsi: string
   submitting: boolean
   onSubmit: (target: GnbEntry) => void
 }
 
-export function handoverTargetIssue(source: GnbEntry, target: GnbEntry): string | null {
-  const sourceXn = source.gnbInfo?.xnInterface
-  const targetXn = target.gnbInfo?.xnInterface
+// xnTargetIssue tells why a gNB cannot be the Xn target (handover target or NRDC secondary) of the source gNB.
+export function xnTargetIssue(source: GnbEntry, target: GnbEntry): string | null {
   if (target.status !== 'online') return 'offline'
-  if (!sourceXn?.enable) return 'Xn disabled on this gNB'
-  if (!targetXn?.enable) return 'Xn disabled'
-  if (sourceXn.dialIp !== targetXn.listenIp || sourceXn.dialPort !== targetXn.listenPort) {
-    return 'not the Xn peer of this gNB'
-  }
+  if (!source.gnbInfo?.xnInterface?.enable) return 'Xn disabled on this gNB'
+  if (!target.gnbInfo?.xnInterface?.enable) return 'Xn disabled'
   return null
 }
 
-export default function HandoverModal({ isOpen, onClose, sourceGnb, imsi, submitting, onSubmit }: HandoverModalProps) {
+export default function TargetGnbModal({
+  isOpen, onClose, title, sourceLabel, targetLabel, submitLabel, submittingLabel, hint,
+  sourceGnb, imsi, submitting, onSubmit
+}: TargetGnbModalProps) {
   const { gnbList } = useGnb()
 
   const candidates = useMemo(() => gnbList
     .filter(gnb => gnb.gnbInfo?.gnbId !== sourceGnb.gnbInfo?.gnbId)
-    .map(gnb => ({ gnb, issue: handoverTargetIssue(sourceGnb, gnb) })), [gnbList, sourceGnb])
+    .map(gnb => ({ gnb, issue: xnTargetIssue(sourceGnb, gnb) })), [gnbList, sourceGnb])
 
   const [targetId, setTargetId] = useState('')
 
@@ -48,9 +53,9 @@ export default function HandoverModal({ isOpen, onClose, sourceGnb, imsi, submit
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Xn Handover"
+      title={title}
       onSubmit={() => target && onSubmit(target)}
-      submitLabel={submitting ? 'Handing over...' : 'Handover'}
+      submitLabel={submitting ? submittingLabel : submitLabel}
       submitDisabled={!target || submitting}
     >
       <div className={styles.formGroup}>
@@ -58,24 +63,24 @@ export default function HandoverModal({ isOpen, onClose, sourceGnb, imsi, submit
         <div className={styles.value}>{imsi}</div>
       </div>
       <div className={styles.formGroup}>
-        <label className={styles.label}>Source gNB</label>
+        <label className={styles.label}>{sourceLabel}</label>
         <div className={styles.value}>
           {sourceGnb.gnbInfo?.gnbName} ({sourceGnb.gnbInfo?.gnbId})
         </div>
       </div>
       <div className={styles.formGroup}>
-        <label className={styles.label} htmlFor="handover-target">Target gNB</label>
+        <label className={styles.label} htmlFor="target-gnb">{targetLabel}</label>
         {candidates.length === 0 ? (
           <div className={styles.hint}>No other gNB has been added to the console.</div>
         ) : (
           <select
-            id="handover-target"
+            id="target-gnb"
             className={styles.select}
             value={targetId}
             onChange={e => setTargetId(e.target.value)}
             disabled={submitting}
           >
-            {!target && <option value="">Select a target gNB</option>}
+            {!target && <option value="">Select a {targetLabel}</option>}
             {candidates.map(({ gnb, issue }) => (
               <option key={gnb.gnbInfo?.gnbId} value={gnb.gnbInfo?.gnbId} disabled={issue !== null}>
                 {gnb.gnbInfo?.gnbName} ({gnb.gnbInfo?.gnbId}) - {gnb.connection?.ip}:{gnb.connection?.port}
@@ -84,9 +89,7 @@ export default function HandoverModal({ isOpen, onClose, sourceGnb, imsi, submit
             ))}
           </select>
         )}
-        <div className={styles.hint}>
-          Only the Xn peer of the source gNB can be selected. The UE must be in single connection.
-        </div>
+        <div className={styles.hint}>{hint}</div>
       </div>
     </Modal>
   )

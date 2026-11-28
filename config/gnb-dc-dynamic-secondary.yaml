@@ -38,8 +38,6 @@ gnb:
     enable: true
     xnListenIp: "10.0.1.3"
     xnListenPort: 31415
-    xnDialIp: "10.0.1.2"
-    xnDialPort: 31415
 
   api:
     ip: "10.0.1.3"

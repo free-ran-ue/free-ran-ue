@@ -1,4 +1,4 @@
-# ApiConsoleGnbUeHandoverPostRequest
+# XnTargetRequest
 
 
 ## Properties
@@ -8,20 +8,20 @@ Name | Type | Description | Notes
 **ip** | **string** | Source gNB API IP | [default to undefined]
 **port** | **number** | Source gNB API port | [default to undefined]
 **imsi** | **string** |  | [default to undefined]
-**targetIp** | **string** | Target gNB API IP, the target must be the Xn peer of the source gNB | [default to undefined]
-**targetPort** | **number** | Target gNB API port | [default to undefined]
+**xnDialIp** | **string** | Xn address the source gNB dials, the target gNB\&#39;s Xn listen IP | [default to undefined]
+**xnDialPort** | **number** | Xn port the source gNB dials, the target gNB\&#39;s Xn listen port | [default to undefined]
 
 ## Example
 
 ```typescript
-import { ApiConsoleGnbUeHandoverPostRequest } from './api';
+import { XnTargetRequest } from './api';
 
-const instance: ApiConsoleGnbUeHandoverPostRequest = {
+const instance: XnTargetRequest = {
     ip,
     port,
     imsi,
-    targetIp,
-    targetPort,
+    xnDialIp,
+    xnDialPort,
 };
 ```
 

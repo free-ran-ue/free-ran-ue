@@ -19,10 +19,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var errHandoverConflict = errors.New("handover conflict")
+var (
+	errHandoverConflict = errors.New("handover conflict")
+	errXnPeerMismatch   = errors.New("xn peer mismatch")
+	errNoXnPeer         = errors.New("no xn dial target in the request")
+)
 
 type xnHandoverContext struct {
 	MobileIdentity5GS string `json:"mobileIdentity5GS"`
+
+	// SourceXnIp/SourceXnPort advertise the source gNB's Xn listen address, so the target gNB can send the
+	// Xn UE context release back to the source.
+	SourceXnIp   string `json:"sourceXnIp,omitempty"`
+	SourceXnPort int    `json:"sourceXnPort,omitempty"`
+}
+
+// sourceXnPeer returns the source gNB's Xn address advertised in the container.
+// An empty or unspecified advertised IP falls back to the IP the Xn request came from.
+func (c xnHandoverContext) sourceXnPeer(remote net.Addr) (*xnPeer, error) {
+	if c.SourceXnPort == 0 {
+		return nil, fmt.Errorf("source gNB did not advertise its Xn address")
+	}
+	ip := c.SourceXnIp
+	if parsed := net.ParseIP(ip); parsed == nil || parsed.IsUnspecified() {
+		tcpAddr, ok := remote.(*net.TCPAddr)
+		if !ok {
+			return nil, fmt.Errorf("cannot resolve source xn ip %q from remote address %v", ip, remote)
+		}
+		ip = tcpAddr.IP.String()
+	}
+	return newXnPeer(ip, c.SourceXnPort)
 }
 
 type xnHandoverRequestContext struct {
@@ -148,16 +174,29 @@ func (g *Gnb) releaseUeLocally(ranUe *RanUe) {
 	}
 }
 
-func (g *Gnb) handleConsoleGnbUeHandover(c *gin.Context) {
-	var request consoleModel.GnbUeHandoverRequest
+// handleConsoleGnbUeHandoverTarget hands a UE over to the Xn dial target carried by the request.
+func (g *Gnb) handleConsoleGnbUeHandoverTarget(c *gin.Context) {
+	var request consoleModel.GnbUeXnTargetRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
-		g.ApiLog.Warnf("Error bind gnb ue handover request: %v", err)
+		g.ApiLog.Warnf("Error bind gnb ue handover target request: %v", err)
 		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("Error bind gnb ue handover request: %v", err),
+			Message: fmt.Sprintf("Error bind gnb ue handover target request: %v", err),
 		})
 		return
 	}
 
+	peer, err := newXnPeer(request.XnDialIp, request.XnDialPort)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeHandoverResponse{
+			Message: err.Error(),
+		})
+		return
+	}
+
+	g.ueHandover(c, request.Imsi, *peer)
+}
+
+func (g *Gnb) ueHandover(c *gin.Context, imsi string, peer xnPeer) {
 	if !g.xnInterface.enable {
 		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeHandoverResponse{
 			Message: "Xn interface is not enabled on this gNB",
@@ -165,40 +204,41 @@ func (g *Gnb) handleConsoleGnbUeHandover(c *gin.Context) {
 		return
 	}
 
-	ranUe := g.findRanUeByImsi(request.Imsi)
+	ranUe := g.findRanUeByImsi(imsi)
 	if ranUe == nil {
-		g.ApiLog.Warnf("UE %s not found", request.Imsi)
+		g.ApiLog.Warnf("UE %s not found", imsi)
 		c.JSON(http.StatusNotFound, consoleModel.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("UE %s not found", request.Imsi),
+			Message: fmt.Sprintf("UE %s not found", imsi),
 		})
 		return
 	}
 
 	if g.staticNrdc || ranUe.IsNrdcActivated() {
 		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("UE %s is in NRDC, only single connection UE can be handed over", request.Imsi),
+			Message: fmt.Sprintf("UE %s is in NRDC, only single connection UE can be handed over", imsi),
 		})
 		return
 	}
 
-	if err := g.processUeHandoverOut(ranUe); err != nil {
-		g.ApiLog.Errorf("Error process ue %s handover: %v", request.Imsi, err)
+	if err := g.processUeHandoverOut(ranUe, peer); err != nil {
+		g.ApiLog.Errorf("Error process ue %s handover: %v", imsi, err)
 		status := http.StatusInternalServerError
 		if errors.Is(err, errHandoverConflict) {
 			status = http.StatusConflict
 		}
 		c.JSON(status, consoleModel.ConsoleGnbUeHandoverResponse{
-			Message: fmt.Sprintf("UE %s handover failed: %v", request.Imsi, err),
+			Message: fmt.Sprintf("UE %s handover failed: %v", imsi, err),
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, consoleModel.ConsoleGnbUeHandoverResponse{
-		Message: fmt.Sprintf("UE %s handover success", request.Imsi),
+		Message: fmt.Sprintf("UE %s handover success", imsi),
 	})
 }
 
-func (g *Gnb) processUeHandoverOut(ranUe *RanUe) error {
+// processUeHandoverOut hands ranUe over to the target gNB at Xn peer.
+func (g *Gnb) processUeHandoverOut(ranUe *RanUe, peer xnPeer) error {
 	imsi := ranUe.GetMobileIdentityIMSI()
 	g.XnLog.Infof("Processing UE %s Xn handover (source)", imsi)
 
@@ -206,7 +246,7 @@ func (g *Gnb) processUeHandoverOut(ranUe *RanUe) error {
 		return fmt.Errorf("%w: UE %s is in handover state %s", errHandoverConflict, imsi, ranUe.GetHandoverState())
 	}
 
-	command, err := g.prepareXnHandover(ranUe)
+	command, err := g.prepareXnHandover(ranUe, peer)
 	if err != nil {
 		ranUe.SetHandoverState(HandoverStateNone)
 		return fmt.Errorf("handover preparation failed: %v", err)
@@ -252,16 +292,19 @@ func (g *Gnb) processUeHandoverOut(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) prepareXnHandover(ranUe *RanUe) (model.HandoverCommand, error) {
+func (g *Gnb) prepareXnHandover(ranUe *RanUe, peer xnPeer) (model.HandoverCommand, error) {
 	imsi := ranUe.GetMobileIdentityIMSI()
 
 	mobileIdentity5GS, err := ranUe.GetMobileIdentity5GS().MarshalBinary()
 	if err != nil {
 		return model.HandoverCommand{}, fmt.Errorf("error marshal mobile identity 5gs: %v", err)
 	}
-	container, err := json.Marshal(xnHandoverContext{
+	handoverContext := xnHandoverContext{
 		MobileIdentity5GS: hex.EncodeToString(mobileIdentity5GS),
-	})
+	}
+	handoverContext.SourceXnIp = g.xnInterface.xnListenIp
+	handoverContext.SourceXnPort = g.xnInterface.xnListenPort
+	container, err := json.Marshal(handoverContext)
 	if err != nil {
 		return model.HandoverCommand{}, fmt.Errorf("error marshal xn handover context: %v", err)
 	}
@@ -277,7 +320,8 @@ func (g *Gnb) prepareXnHandover(ranUe *RanUe) (model.HandoverCommand, error) {
 	}
 	g.XnLog.Tracef("Get Xn handover request: %+v", handoverRequest)
 
-	respData, err := g.xnRoundTrip(imsi, handoverRequest)
+	g.XnLog.Infof("Send Xn handover request of UE %s to %s", imsi, peer)
+	respData, err := g.xnRoundTrip(peer, imsi, handoverRequest)
 	if err != nil {
 		return model.HandoverCommand{}, err
 	}
@@ -331,7 +375,7 @@ func xnHandoverRequestProcessor(g *Gnb, conn net.Conn, imsi string, msg *message
 		}
 	}
 
-	ranUe, err := g.admitIncomingHandover(imsi, msg)
+	ranUe, err := g.admitIncomingHandover(imsi, msg, conn.RemoteAddr())
 	if err != nil {
 		g.XnLog.Warnf("Reject Xn handover request of UE %s: %v", imsi, err)
 		reply(nil)
@@ -370,8 +414,12 @@ func xnHandoverRequestProcessor(g *Gnb, conn net.Conn, imsi string, msg *message
 	reply(nil)
 }
 
-func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest) (*RanUe, error) {
+func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest, remote net.Addr) (*RanUe, error) {
 	ctx, err := parseXnHandoverRequest(msg)
+	if err != nil {
+		return nil, err
+	}
+	sourcePeer, err := ctx.container.sourceXnPeer(remote)
 	if err != nil {
 		return nil, err
 	}
@@ -400,6 +448,7 @@ func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest) (
 	ranUe.SetUeSecurityCapabilities(ctx.ueSecurityCapabilities)
 	ranUe.SetUlTeid(ctx.ulTeid)
 	ranUe.SetHandoverState(HandoverStateIncoming)
+	ranUe.SetXnPeer(sourcePeer)
 
 	if ranUe.GetMobileIdentityIMSI() != imsi {
 		g.releaseUeLocally(ranUe)
@@ -460,11 +509,15 @@ func (g *Gnb) processUeHandoverIn(ranUe *RanUe) error {
 	release, err := getXnUeContextRelease(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), cause)
 	if err != nil {
 		g.XnLog.Warnf("Error get xn ue context release: %v", err)
-	} else if _, err := g.xnRoundTrip(imsi, release); err != nil {
+	} else if sourcePeer := ranUe.GetXnPeer(); sourcePeer == nil {
+		g.XnLog.Warnf("Error send xn ue context release: no Xn address of the source gNB of UE %s", imsi)
+	} else if _, err := g.xnRoundTrip(*sourcePeer, imsi, release); err != nil {
 		g.XnLog.Warnf("Error send xn ue context release to source gNB: %v", err)
 	} else {
 		g.XnLog.Debugf("Sent Xn UE context release of UE %s to source gNB", imsi)
 	}
+	// the source gNB binding ends with the handover
+	ranUe.SetXnPeer(nil)
 
 	if result != nil {
 		return fmt.Errorf("path switch failed: %v", result)

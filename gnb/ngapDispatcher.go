@@ -213,7 +213,7 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		err                          error
 	)
 	if ranUe.IsNrdcActivated() {
-		if qosFlowPerTNLInformationItem, err = g.xnPduSessionResourceSetupRequestTransfer(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
+		if qosFlowPerTNLInformationItem, err = g.xnPduSessionResourceSetupRequestTransfer(g.resolveXnPeer(ranUe.GetXnPeer()), ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
 			g.XnLog.Warnf("Error xn pdu session resource setup request transfer: %v", err)
 		}
 	}
@@ -325,7 +325,7 @@ func (d *ngapDispatcher) pduSessionResourceModifyIndicationProcessor(g *Gnb, msg
 
 	// send confirm to Xm for update xnUE ULTEID
 	if !ranUe.IsNrdcActivated() {
-		if _, err := g.xnPduSessionResourceModifyConfirm(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
+		if _, err := g.xnPduSessionResourceModifyConfirm(g.resolveXnPeer(ranUe.GetXnPeer()), ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
 			g.XnLog.Errorf("Error xn pdu session resource modify confirm: %v", err)
 			return
 		}
@@ -346,6 +346,7 @@ func (d *ngapDispatcher) pduSessionResourceModifyIndicationProcessor(g *Gnb, msg
 	// update ranUe NRDC status
 	if ranUe.IsNrdcActivated() {
 		ranUe.DeactivateNrdc()
+		ranUe.SetXnPeer(nil)
 		g.NgapLog.Infof("UE %s NRDC deactivated", ranUe.GetMobileIdentityIMSI())
 	} else {
 		ranUe.ActivateNrdc()

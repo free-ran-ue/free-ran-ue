@@ -864,8 +864,38 @@ func (g *Gnb) processUePduSessionEstablishment(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe) error {
+// processUePduSessionModifyIndication toggles the NRDC state of ranUe.
+// peer is the Xn dial target carried by the trigger. Activation needs it, except on a static NRDC gNB which uses its config Xn peer.
+// On activation the peer is bound to the UE so the following modify confirm and the later deactivation reach the same secondary gNB.
+// On deactivation the bound peer is used, and a non-nil peer must match it.
+func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (err error) {
 	g.NgapLog.Infoln("Processing UE PDU Session Modify Indication")
+
+	secondaryAccepted := false
+
+	if ranUe.IsNrdcActivated() {
+		if bound := g.resolveXnPeer(ranUe.GetXnPeer()); peer != nil && *peer != bound {
+			return fmt.Errorf("%w: UE %s NRDC secondary gNB is at Xn %s, not %s", errXnPeerMismatch, ranUe.GetMobileIdentityIMSI(), bound, *peer)
+		}
+	} else {
+		if peer == nil && !g.staticNrdc {
+			return fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
+		}
+		previous := ranUe.GetXnPeer()
+		ranUe.SetXnPeer(peer)
+		defer func() {
+			// once the secondary gNB has accepted the indication it holds an XnUe for the UE, so keep the binding:
+			// a late modify confirm from the AMF and the later deactivation must still reach it
+			if err != nil && !secondaryAccepted {
+				ranUe.SetXnPeer(previous)
+			}
+		}()
+	}
+	xnPeer := g.resolveXnPeer(ranUe.GetXnPeer())
+	if xnPeer.ip == "" || xnPeer.port == 0 {
+		return fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
+	}
+	g.XnLog.Debugf("UE %s NRDC modify uses Xn peer %s", ranUe.GetMobileIdentityIMSI(), xnPeer)
 
 	pduSessionModifyIndicationTransfer, err := getPDUSessionResourceModifyIndicationTransfer(ranUe.GetDlTeid(), g.ranN3Ip, 1)
 	if err != nil {
@@ -880,10 +910,11 @@ func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe) error {
 	}
 	g.NgapLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
-	if pduSessionModifyIndication, err = g.xnPduSessionResourceModifyIndication(ranUe.GetMobileIdentityIMSI(), pduSessionModifyIndication); err != nil {
+	if pduSessionModifyIndication, err = g.xnPduSessionResourceModifyIndication(xnPeer, ranUe.GetMobileIdentityIMSI(), pduSessionModifyIndication); err != nil {
 		g.XnLog.Errorf("Error xn pdu session resource modify indication: %v", err)
 		return fmt.Errorf("error xn pdu session resource modify indication: %v", err)
 	}
+	secondaryAccepted = true
 	g.XnLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
 	n, err := g.n2Conn.Write(pduSessionModifyIndication)
@@ -917,12 +948,12 @@ func (g *Gnb) processUeDeRegistration(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(imsi string, ngapPduSessionResourceSetupRequestRaw []byte) (ie.QosFlowPerTNLInformationItem, error) {
+func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(peer xnPeer, imsi string, ngapPduSessionResourceSetupRequestRaw []byte) (ie.QosFlowPerTNLInformationItem, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Setup Request Transfer")
 
 	var qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem
 
-	respData, err := g.xnRoundTrip(imsi, ngapPduSessionResourceSetupRequestRaw)
+	respData, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceSetupRequestRaw)
 	if err != nil {
 		return qosFlowPerTNLInformationItem, err
 	}
@@ -936,12 +967,12 @@ func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(imsi string, ngapPduSessi
 	return qosFlowPerTNLInformationItem, nil
 }
 
-func (g *Gnb) xnPduSessionResourceModifyIndication(imsi string, ngapPduSessionResourceModifyIndicationRaw []byte) ([]byte, error) {
+func (g *Gnb) xnPduSessionResourceModifyIndication(peer xnPeer, imsi string, ngapPduSessionResourceModifyIndicationRaw []byte) ([]byte, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Modify Indication Transfer")
 
 	// if the modify is from 2 -> 1, here will read the same pdu as the request
 	// if the modify is from 1 -> 2, here will read the appended pdu with secondary tunnel information
-	respData, err := g.xnRoundTrip(imsi, ngapPduSessionResourceModifyIndicationRaw)
+	respData, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceModifyIndicationRaw)
 	if err != nil {
 		return respData, err
 	}
@@ -950,10 +981,10 @@ func (g *Gnb) xnPduSessionResourceModifyIndication(imsi string, ngapPduSessionRe
 	return respData, nil
 }
 
-func (g *Gnb) xnPduSessionResourceModifyConfirm(imsi string, ngapPduSessionResourceModifyConfirmRaw []byte) ([]byte, error) {
+func (g *Gnb) xnPduSessionResourceModifyConfirm(peer xnPeer, imsi string, ngapPduSessionResourceModifyConfirmRaw []byte) ([]byte, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Modify Confirm")
 
-	if _, err := g.xnRoundTrip(imsi, ngapPduSessionResourceModifyConfirmRaw); err != nil {
+	if _, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceModifyConfirmRaw); err != nil {
 		return nil, err
 	}
 
@@ -1010,16 +1041,28 @@ func (g *Gnb) initApiRoutes() util.Routes {
 			HandlerFunc: withLogging("Console GNB Info", g.ApiLog, g.handleConsoleGnbInfo),
 		},
 		{
+			Name:        "Console GNB Xn",
+			Method:      constant.API_GNB_XN_METHOD,
+			Pattern:     constant.API_GNB_XN,
+			HandlerFunc: withLogging("Console GNB Xn", g.ApiLog, g.handleConsoleGnbXn),
+		},
+		{
 			Name:        "Console GNB UE NRDC Modify",
 			Method:      constant.API_GNB_UE_NRDC_METHOD,
 			Pattern:     constant.API_GNB_UE_NRDC,
 			HandlerFunc: withLogging("Console GNB UE NRDC Modify", g.ApiLog, g.handleConsoleGnbUeNrdcModify),
 		},
 		{
-			Name:        "Console GNB UE Handover",
-			Method:      constant.API_GNB_UE_HANDOVER_METHOD,
-			Pattern:     constant.API_GNB_UE_HANDOVER,
-			HandlerFunc: withLogging("Console GNB UE Handover", g.ApiLog, g.handleConsoleGnbUeHandover),
+			Name:        "Console GNB UE NRDC Modify Target",
+			Method:      constant.API_GNB_UE_NRDC_TARGET_METHOD,
+			Pattern:     constant.API_GNB_UE_NRDC_TARGET,
+			HandlerFunc: withLogging("Console GNB UE NRDC Modify Target", g.ApiLog, g.handleConsoleGnbUeNrdcModifyTarget),
+		},
+		{
+			Name:        "Console GNB UE Handover Target",
+			Method:      constant.API_GNB_UE_HANDOVER_TARGET_METHOD,
+			Pattern:     constant.API_GNB_UE_HANDOVER_TARGET,
+			HandlerFunc: withLogging("Console GNB UE Handover Target", g.ApiLog, g.handleConsoleGnbUeHandoverTarget),
 		},
 	}
 }
@@ -1093,6 +1136,19 @@ func (g *Gnb) handleConsoleGnbInfo(c *gin.Context) {
 	})
 }
 
+// handleConsoleGnbXn returns this gNB's Xn listen address, the dial target other gNBs use to reach it.
+func (g *Gnb) handleConsoleGnbXn(c *gin.Context) {
+	c.JSON(http.StatusOK, consoleModel.ConsoleGnbXnResponse{
+		Message: "Get gNB Xn interface successful",
+		XnInterface: consoleModel.GnbXnListenInfo{
+			Enable:     g.xnInterface.enable,
+			ListenIp:   g.xnInterface.xnListenIp,
+			ListenPort: g.xnInterface.xnListenPort,
+		},
+	})
+}
+
+// handleConsoleGnbUeNrdcModify toggles NRDC of a UE with the config Xn peer as the secondary gNB.
 func (g *Gnb) handleConsoleGnbUeNrdcModify(c *gin.Context) {
 	var request consoleModel.ConsoleGnbUeNrdcModifyRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
@@ -1103,37 +1159,71 @@ func (g *Gnb) handleConsoleGnbUeNrdcModify(c *gin.Context) {
 		return
 	}
 
-	var ranUe *RanUe
-	g.ranUeConns.Range(func(key, value any) bool {
-		if value.(*RanUe).GetMobileIdentityIMSI() == request.Imsi {
-			ranUe = value.(*RanUe)
-		}
-		return true
-	})
+	g.ueNrdcModify(c, request.Imsi, nil)
+}
 
+// handleConsoleGnbUeNrdcModifyTarget toggles NRDC of a UE with the Xn dial target carried by the request as the secondary gNB.
+func (g *Gnb) handleConsoleGnbUeNrdcModifyTarget(c *gin.Context) {
+	var request consoleModel.GnbUeXnTargetRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		g.ApiLog.Warnf("Error bind gnb ue nrdc modify target request: %v", err)
+		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: fmt.Sprintf("Error bind gnb ue nrdc modify target request: %v", err),
+		})
+		return
+	}
+
+	peer, err := newXnPeer(request.XnDialIp, request.XnDialPort)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: err.Error(),
+		})
+		return
+	}
+
+	g.ueNrdcModify(c, request.Imsi, peer)
+}
+
+func (g *Gnb) ueNrdcModify(c *gin.Context, imsi string, peer *xnPeer) {
+	ranUe := g.findRanUeByImsi(imsi)
 	if ranUe == nil {
-		g.ApiLog.Warnf("UE %s not found", request.Imsi)
+		g.ApiLog.Warnf("UE %s not found", imsi)
 		c.JSON(http.StatusNotFound, consoleModel.ConsoleGnbUeNrdcModifyResponse{
-			Message: fmt.Sprintf("UE %s not found", request.Imsi),
+			Message: fmt.Sprintf("UE %s not found", imsi),
 		})
 		return
 	}
 	if state := ranUe.GetHandoverState(); state != HandoverStateNone {
-		g.ApiLog.Warnf("UE %s is in handover state %s", request.Imsi, state)
+		g.ApiLog.Warnf("UE %s is in handover state %s", imsi, state)
 		c.JSON(http.StatusConflict, consoleModel.ConsoleGnbUeNrdcModifyResponse{
-			Message: fmt.Sprintf("UE %s is in handover, NRDC modify is not allowed", request.Imsi),
+			Message: fmt.Sprintf("UE %s is in handover, NRDC modify is not allowed", imsi),
 		})
 		return
 	}
-	if err := g.processUePduSessionModifyIndication(ranUe); err != nil {
+	if !ranUe.TryLockNrdcModify() {
+		g.ApiLog.Warnf("UE %s NRDC modify is already in progress", imsi)
+		c.JSON(http.StatusConflict, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: fmt.Sprintf("UE %s NRDC modify is already in progress", imsi),
+		})
+		return
+	}
+	defer ranUe.UnlockNrdcModify()
+	if err := g.processUePduSessionModifyIndication(ranUe, peer); err != nil {
 		g.ApiLog.Errorf("Error process ue pdu session modify indication: %v", err)
-		c.JSON(http.StatusInternalServerError, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, errXnPeerMismatch):
+			status = http.StatusConflict
+		case errors.Is(err, errNoXnPeer):
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, consoleModel.ConsoleGnbUeNrdcModifyResponse{
 			Message: fmt.Sprintf("Error process ue pdu session modify indication: %v", err),
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, consoleModel.ConsoleGnbUeNrdcModifyResponse{
-		Message: fmt.Sprintf("UE %s NRDC modify success", request.Imsi),
+		Message: fmt.Sprintf("UE %s NRDC modify success", imsi),
 	})
 }
