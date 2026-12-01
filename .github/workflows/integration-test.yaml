@@ -69,10 +69,15 @@ jobs:
           cd $COMPOSE_REPO_NAME
           ./script/integration-test-script/integration-test.sh ulcl
 
-      - name: Run test handover
+      - name: Run test xnhandover
         run: |
           cd $COMPOSE_REPO_NAME
-          ./script/integration-test-script/integration-test.sh handover
+          ./script/integration-test-script/integration-test.sh xnhandover
+
+      - name: Run test n2handover
+        run: |
+          cd $COMPOSE_REPO_NAME
+          ./script/integration-test-script/integration-test.sh n2handover
 
       - name: Clean up docker resources
         if: always()

@@ -143,7 +143,7 @@ func (g *Gnb) prepareN2Handover(ranUe *RanUe, targetGnbId []byte, targetTai ie.T
 
 	// drop a result left by an earlier preparation that timed out
 	select {
-	case <-ranUe.GetHandoverCommandChan():
+	case <-ranUe.getHandoverCommandChan():
 	default:
 	}
 
@@ -153,7 +153,7 @@ func (g *Gnb) prepareN2Handover(ranUe *RanUe, targetGnbId []byte, targetTai ie.T
 	g.NgapLog.Infof("Sent handover required of UE %s to AMF", ranUe.GetMobileIdentityIMSI())
 
 	select {
-	case result := <-ranUe.GetHandoverCommandChan():
+	case result := <-ranUe.getHandoverCommandChan():
 		return result.command, result.err
 	case <-time.After(constant.HANDOVER_TIMEOUT):
 		g.cancelN2Handover(ranUe)
@@ -176,7 +176,7 @@ func (g *Gnb) cancelN2Handover(ranUe *RanUe) {
 
 func signalHandoverCommandResult(ranUe *RanUe, result handoverCommandResult) {
 	select {
-	case ranUe.GetHandoverCommandChan() <- result:
+	case ranUe.getHandoverCommandChan() <- result:
 	default:
 	}
 }
@@ -185,11 +185,11 @@ func signalHandoverCommandResult(ranUe *RanUe, result handoverCommandResult) {
 func (g *Gnb) findPreparingRanUe(amfUeNgapId, ranUeNgapId int64) (*RanUe, error) {
 	ueValue, exist := g.ranUeConns.Load(ranUeNgapId)
 	if !exist {
-		return nil, fmt.Errorf("Ran UE with ranUeNgapId %d not found", ranUeNgapId)
+		return nil, fmt.Errorf("ran UE with ranUeNgapId %d not found", ranUeNgapId)
 	}
 	ranUe := ueValue.(*RanUe)
 	if ranUe.GetAmfUeId() != amfUeNgapId {
-		return nil, fmt.Errorf("Ran UE with ranUeNgapId %d has amfUeNgapId %d, expected %d", ranUeNgapId, ranUe.GetAmfUeId(), amfUeNgapId)
+		return nil, fmt.Errorf("ran UE with ranUeNgapId %d has amfUeNgapId %d, expected %d", ranUeNgapId, ranUe.GetAmfUeId(), amfUeNgapId)
 	}
 	if state := ranUe.GetHandoverState(); state != HandoverStatePreparing {
 		return nil, fmt.Errorf("UE %s is in handover state %s, not preparing", ranUe.GetMobileIdentityIMSI(), state)

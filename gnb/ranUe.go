@@ -263,7 +263,7 @@ func (r *RanUe) GetHandoverReleaseChan() chan error {
 	return r.handoverReleaseChan
 }
 
-func (r *RanUe) GetHandoverCommandChan() chan handoverCommandResult {
+func (r *RanUe) getHandoverCommandChan() chan handoverCommandResult {
 	return r.handoverCommandChan
 }
 

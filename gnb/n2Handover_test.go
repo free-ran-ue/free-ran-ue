@@ -198,7 +198,7 @@ func TestHandoverCommandSignalsPreparingUe(t *testing.T) {
 	// not preparing: the command is ignored
 	d.handoverCommandProcessor(g, handoverCommand)
 	select {
-	case <-ranUe.GetHandoverCommandChan():
+	case <-ranUe.getHandoverCommandChan():
 		t.Fatal("handover command delivered to a UE that is not preparing")
 	default:
 	}
@@ -206,7 +206,7 @@ func TestHandoverCommandSignalsPreparingUe(t *testing.T) {
 	require.True(t, ranUe.CompareAndSetHandoverState(HandoverStateNone, HandoverStatePreparing))
 	d.handoverCommandProcessor(g, handoverCommand)
 	select {
-	case result := <-ranUe.GetHandoverCommandChan():
+	case result := <-ranUe.getHandoverCommandChan():
 		require.NoError(t, result.err)
 		assert.Equal(t, command, result.command)
 	default:
@@ -219,7 +219,7 @@ func TestHandoverCommandSignalsPreparingUe(t *testing.T) {
 		Cause:       &ie.Cause{Choice: &ie.CauseRadioNetwork{Value: ie.CauseRadioNetworkPresentHoTargetNotAllowed}},
 	})
 	select {
-	case result := <-ranUe.GetHandoverCommandChan():
+	case result := <-ranUe.getHandoverCommandChan():
 		assert.Error(t, result.err)
 	default:
 		t.Fatal("handover preparation failure not delivered")
