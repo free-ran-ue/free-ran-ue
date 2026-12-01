@@ -108,7 +108,20 @@ type RanUe struct {
 	pathSwitchResultChan chan error
 	handoverReleaseChan  chan error
 
+	// handoverCommandChan carries the result of an N2 handover preparation: the HANDOVER COMMAND, or the failure
+	handoverCommandChan chan handoverCommandResult
+
+	// n2Handover marks an incoming handover prepared over N2 (HANDOVER REQUEST from the AMF) instead of Xn,
+	// so the target gNB ends it with a HANDOVER NOTIFY rather than a path switch
+	n2Handover bool
+
 	releaseOnce sync.Once
+}
+
+// handoverCommandResult is the outcome of an N2 handover preparation of a UE on the source gNB.
+type handoverCommandResult struct {
+	command model.HandoverCommand
+	err     error
 }
 
 func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *RanUeNgapIdGenerator) (*RanUe, error) {
@@ -136,6 +149,7 @@ func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *RanUeNgapIdGenerator) (*Ran
 
 		pathSwitchResultChan: make(chan error, 1),
 		handoverReleaseChan:  make(chan error, 1),
+		handoverCommandChan:  make(chan handoverCommandResult, 1),
 	}, nil
 }
 
@@ -247,6 +261,19 @@ func (r *RanUe) GetPathSwitchResultChan() chan error {
 
 func (r *RanUe) GetHandoverReleaseChan() chan error {
 	return r.handoverReleaseChan
+}
+
+func (r *RanUe) getHandoverCommandChan() chan handoverCommandResult {
+	return r.handoverCommandChan
+}
+
+// IsN2Handover reports whether the incoming handover of the UE was prepared over N2. It is set before the UE is published.
+func (r *RanUe) IsN2Handover() bool {
+	return r.n2Handover
+}
+
+func (r *RanUe) SetN2Handover(n2Handover bool) {
+	r.n2Handover = n2Handover
 }
 
 func (r *RanUe) GetHandoverState() HandoverState {

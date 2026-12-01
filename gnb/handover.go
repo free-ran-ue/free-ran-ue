@@ -25,7 +25,7 @@ var (
 	errNoXnPeer         = errors.New("no xn dial target in the request")
 )
 
-type xnHandoverContext struct {
+type handoverContainer struct {
 	MobileIdentity5GS string `json:"mobileIdentity5GS"`
 
 	// SourceXnIp/SourceXnPort advertise the source gNB's Xn listen address, so the target gNB can send the
@@ -36,7 +36,7 @@ type xnHandoverContext struct {
 
 // sourceXnPeer returns the source gNB's Xn address advertised in the container.
 // An empty or unspecified advertised IP falls back to the IP the Xn request came from.
-func (c xnHandoverContext) sourceXnPeer(remote net.Addr) (*xnPeer, error) {
+func (c handoverContainer) sourceXnPeer(remote net.Addr) (*xnPeer, error) {
 	if c.SourceXnPort == 0 {
 		return nil, fmt.Errorf("source gNB did not advertise its Xn address")
 	}
@@ -51,19 +51,19 @@ func (c xnHandoverContext) sourceXnPeer(remote net.Addr) (*xnPeer, error) {
 	return newXnPeer(ip, c.SourceXnPort)
 }
 
-type xnHandoverRequestContext struct {
+type handoverRequestContext struct {
 	amfUeNgapId            int64
 	ueSecurityCapabilities *ie.UESecurityCapabilities
 	ulTeid                 []byte
-	container              xnHandoverContext
+	container              handoverContainer
 }
 
-func parseXnHandoverRequest(msg *message.HandoverRequest) (*xnHandoverRequestContext, error) {
+func parseHandoverRequest(msg *message.HandoverRequest) (*handoverRequestContext, error) {
 	if msg.AMFUENGAPID == nil || msg.PDUSessionResourceSetupListHOReq == nil || msg.SourceToTargetTransparentContainer == nil {
 		return nil, fmt.Errorf("missing mandatory IE")
 	}
 
-	ctx := &xnHandoverRequestContext{
+	ctx := &handoverRequestContext{
 		amfUeNgapId:            msg.AMFUENGAPID.Value,
 		ueSecurityCapabilities: msg.UESecurityCapabilities,
 	}
@@ -100,11 +100,17 @@ func parseXnHandoverRequest(msg *message.HandoverRequest) (*xnHandoverRequestCon
 }
 
 func parseXnHandoverRequestAcknowledge(msg *message.HandoverRequestAcknowledge) (model.HandoverCommand, error) {
-	var command model.HandoverCommand
 	if msg.TargetToSourceTransparentContainer == nil {
-		return command, fmt.Errorf("missing target to source transparent container")
+		return model.HandoverCommand{}, fmt.Errorf("missing target to source transparent container")
 	}
-	if err := json.Unmarshal(msg.TargetToSourceTransparentContainer.Value, &command); err != nil {
+	return parseTargetToSourceContainer(msg.TargetToSourceTransparentContainer.Value)
+}
+
+// parseTargetToSourceContainer decodes the target gNB's addresses that the target gNB put in the
+// target to source transparent container, for both Xn and N2 handover.
+func parseTargetToSourceContainer(container []byte) (model.HandoverCommand, error) {
+	var command model.HandoverCommand
+	if err := json.Unmarshal(container, &command); err != nil {
 		return command, fmt.Errorf("error unmarshal target to source transparent container: %v", err)
 	}
 	if command.RanControlPlaneIp == "" || command.RanDataPlaneIp == "" || command.RanControlPlanePort == 0 || command.RanDataPlanePort == 0 {
@@ -254,6 +260,20 @@ func (g *Gnb) processUeHandoverOut(ranUe *RanUe, peer xnPeer) error {
 	g.XnLog.Infof("Target gNB accepted UE %s, target control plane %s:%d, data plane %s:%d",
 		imsi, command.RanControlPlaneIp, command.RanControlPlanePort, command.RanDataPlaneIp, command.RanDataPlanePort)
 
+	if err := g.handOverUe(ranUe, command); err != nil {
+		return err
+	}
+
+	g.XnLog.Infof("UE %s handed over to target gNB, local context released", imsi)
+	return nil
+}
+
+// handOverUe sends the handover command to the UE, then waits for the release of the UE at this (source) gNB:
+// the Xn UE context release from the target gNB, or the UE context release command from the AMF in an N2 handover.
+// The UE is released locally in either case.
+func (g *Gnb) handOverUe(ranUe *RanUe, command model.HandoverCommand) error {
+	imsi := ranUe.GetMobileIdentityIMSI()
+
 	commandJson, err := json.Marshal(command)
 	if err != nil {
 		ranUe.SetHandoverState(HandoverStateNone)
@@ -285,10 +305,8 @@ func (g *Gnb) processUeHandoverOut(ranUe *RanUe, peer xnPeer) error {
 			return result
 		}
 	case <-time.After(2 * constant.HANDOVER_TIMEOUT):
-		return fmt.Errorf("timed out waiting for Xn UE context release from target gNB")
+		return fmt.Errorf("timed out waiting for UE context release of the handed over UE")
 	}
-
-	g.XnLog.Infof("UE %s handed over to target gNB, local context released", imsi)
 	return nil
 }
 
@@ -299,7 +317,7 @@ func (g *Gnb) prepareXnHandover(ranUe *RanUe, peer xnPeer) (model.HandoverComman
 	if err != nil {
 		return model.HandoverCommand{}, fmt.Errorf("error marshal mobile identity 5gs: %v", err)
 	}
-	handoverContext := xnHandoverContext{
+	handoverContext := handoverContainer{
 		MobileIdentity5GS: hex.EncodeToString(mobileIdentity5GS),
 	}
 	handoverContext.SourceXnIp = g.xnInterface.xnListenIp
@@ -390,17 +408,9 @@ func xnHandoverRequestProcessor(g *Gnb, conn net.Conn, imsi string, msg *message
 	})
 	if err == nil {
 		var ack []byte
-		ack, err = getXnHandoverRequestAcknowledge(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID, ranUe.GetDlTeid(), g.ranN3Ip, 1, container)
+		ack, err = getHandoverRequestAcknowledge(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID, ranUe.GetDlTeid(), g.ranN3Ip, 1, container)
 		if err == nil {
-			if _, loaded := g.pendingHandoverUes.LoadOrStore(imsi, ranUe); loaded {
-				err = fmt.Errorf("UE %s already has a pending handover", imsi)
-			} else {
-				time.AfterFunc(constant.HANDOVER_TIMEOUT, func() {
-					if g.pendingHandoverUes.CompareAndDelete(imsi, ranUe) {
-						g.XnLog.Warnf("UE %s did not arrive within %v, drop pending handover", imsi, constant.HANDOVER_TIMEOUT)
-						g.releaseUeLocally(ranUe)
-					}
-				})
+			if err = g.addPendingHandover(ranUe); err == nil {
 				g.XnLog.Infof("Accepted Xn handover request of UE %s, RAN UE NGAP ID %d, DL TEID %s",
 					imsi, ranUe.GetRanUeId(), hex.EncodeToString(ranUe.GetDlTeid()))
 				reply(ack)
@@ -415,7 +425,7 @@ func xnHandoverRequestProcessor(g *Gnb, conn net.Conn, imsi string, msg *message
 }
 
 func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest, remote net.Addr) (*RanUe, error) {
-	ctx, err := parseXnHandoverRequest(msg)
+	ctx, err := parseHandoverRequest(msg)
 	if err != nil {
 		return nil, err
 	}
@@ -423,13 +433,18 @@ func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest, r
 	if err != nil {
 		return nil, err
 	}
-	if g.findRanUeByImsi(imsi) != nil {
-		return nil, fmt.Errorf("UE %s is already served by this gNB", imsi)
-	}
-	if _, exists := g.pendingHandoverUes.Load(imsi); exists {
-		return nil, fmt.Errorf("UE %s already has a pending handover", imsi)
-	}
 
+	ranUe, err := g.newIncomingHandoverUe(ctx, imsi)
+	if err != nil {
+		return nil, err
+	}
+	ranUe.SetXnPeer(sourcePeer)
+	return ranUe, nil
+}
+
+// newIncomingHandoverUe creates the RAN UE of an incoming handover from the handover request, with a new RAN UE NGAP ID and DL TEID.
+// The UE is identified by the mobile identity in the source to target container; a non-empty expectedImsi must match it.
+func (g *Gnb) newIncomingHandoverUe(ctx *handoverRequestContext, expectedImsi string) (*RanUe, error) {
 	mobileIdentity5GSBytes, err := hex.DecodeString(ctx.container.MobileIdentity5GS)
 	if err != nil {
 		return nil, fmt.Errorf("error decode mobile identity 5gs: %v", err)
@@ -448,11 +463,19 @@ func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest, r
 	ranUe.SetUeSecurityCapabilities(ctx.ueSecurityCapabilities)
 	ranUe.SetUlTeid(ctx.ulTeid)
 	ranUe.SetHandoverState(HandoverStateIncoming)
-	ranUe.SetXnPeer(sourcePeer)
 
-	if ranUe.GetMobileIdentityIMSI() != imsi {
+	imsi := ranUe.GetMobileIdentityIMSI()
+	if expectedImsi != "" && imsi != expectedImsi {
 		g.releaseUeLocally(ranUe)
-		return nil, fmt.Errorf("mobile identity %s does not match xn imsi %s", ranUe.GetMobileIdentityIMSI(), imsi)
+		return nil, fmt.Errorf("mobile identity %s does not match xn imsi %s", imsi, expectedImsi)
+	}
+	if g.findRanUeByImsi(imsi) != nil {
+		g.releaseUeLocally(ranUe)
+		return nil, fmt.Errorf("UE %s is already served by this gNB", imsi)
+	}
+	if _, exists := g.pendingHandoverUes.Load(imsi); exists {
+		g.releaseUeLocally(ranUe)
+		return nil, fmt.Errorf("UE %s already has a pending handover", imsi)
 	}
 
 	dlTeid, err := g.teidGenerator.AllocateTeid()
@@ -463,6 +486,21 @@ func (g *Gnb) admitIncomingHandover(imsi string, msg *message.HandoverRequest, r
 	ranUe.SetDlTeid(dlTeid)
 
 	return ranUe, nil
+}
+
+// addPendingHandover keeps ranUe until the UE arrives at this (target) gNB, and drops it if the UE does not arrive in time.
+func (g *Gnb) addPendingHandover(ranUe *RanUe) error {
+	imsi := ranUe.GetMobileIdentityIMSI()
+	if _, loaded := g.pendingHandoverUes.LoadOrStore(imsi, ranUe); loaded {
+		return fmt.Errorf("UE %s already has a pending handover", imsi)
+	}
+	time.AfterFunc(constant.HANDOVER_TIMEOUT, func() {
+		if g.pendingHandoverUes.CompareAndDelete(imsi, ranUe) {
+			g.RanLog.Warnf("UE %s did not arrive within %v, drop pending handover", imsi, constant.HANDOVER_TIMEOUT)
+			g.releaseUeLocally(ranUe)
+		}
+	})
+	return nil
 }
 
 func (g *Gnb) handleHandoverInConnection(ctx context.Context, conn net.Conn, imsi string) {
@@ -491,7 +529,7 @@ func (g *Gnb) handleHandoverInConnection(ctx context.Context, conn net.Conn, ims
 
 func (g *Gnb) processUeHandoverIn(ranUe *RanUe) error {
 	imsi := ranUe.GetMobileIdentityIMSI()
-	g.NgapLog.Infof("Processing UE %s path switch", imsi)
+	g.NgapLog.Infof("Processing UE %s arrival by handover", imsi)
 
 	g.dlTeidToUe.Store(hex.EncodeToString(ranUe.GetDlTeid()), ranUe)
 	g.imsiTodlTeidAndUeType.Store(imsi, dlTeidAndUeType{
@@ -499,6 +537,10 @@ func (g *Gnb) processUeHandoverIn(ranUe *RanUe) error {
 		ueType: constant.UE_TYPE_RAN,
 	})
 	g.markImsiReady(imsi)
+
+	if ranUe.IsN2Handover() {
+		return g.processN2HandoverNotify(ranUe)
+	}
 
 	result := g.processPathSwitch(ranUe)
 

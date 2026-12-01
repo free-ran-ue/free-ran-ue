@@ -165,6 +165,12 @@ func (cs *console) initRoutes() util.Routes {
 			Pattern:     "/gnb/ue/handover/target",
 			HandlerFunc: withLogging("Console GNB UE Handover Target", cs.GnbLog, cs.handleConsoleGnbUeHandoverTarget),
 		},
+		{
+			Name:        "Console GNB UE N2 Handover",
+			Method:      http.MethodPost,
+			Pattern:     "/gnb/ue/handover/n2",
+			HandlerFunc: withLogging("Console GNB UE N2 Handover", cs.GnbLog, cs.handleConsoleGnbUeN2Handover),
+		},
 	}
 }
 

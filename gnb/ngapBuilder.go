@@ -466,7 +466,7 @@ func getXnHandoverRequest(amfUeNgapId, pduSessionId int64, plmnId ie.PLMNIdentit
 	return handoverRequest.MarshalBinary()
 }
 
-func buildXnHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId int64, dlTeid []byte, ranN3Ip string, qosId int64, targetToSourceContainer []byte) (*message.HandoverRequestAcknowledge, error) {
+func buildHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId int64, dlTeid []byte, ranN3Ip string, qosId int64, targetToSourceContainer []byte) (*message.HandoverRequestAcknowledge, error) {
 	handoverRequestAcknowledgeTransfer := ie.HandoverRequestAcknowledgeTransfer{
 		DLNGUUPTNLInformation: buildGtpTunnel(dlTeid, ranN3Ip),
 		QosFlowSetupResponseList: &ie.QosFlowListWithDataForwarding{
@@ -508,8 +508,8 @@ func buildXnHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId in
 	}, nil
 }
 
-func getXnHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId int64, dlTeid []byte, ranN3Ip string, qosId int64, targetToSourceContainer []byte) ([]byte, error) {
-	handoverRequestAcknowledge, err := buildXnHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId, dlTeid, ranN3Ip, qosId, targetToSourceContainer)
+func getHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId int64, dlTeid []byte, ranN3Ip string, qosId int64, targetToSourceContainer []byte) ([]byte, error) {
+	handoverRequestAcknowledge, err := buildHandoverRequestAcknowledge(amfUeNgapId, ranUeNgapId, pduSessionId, dlTeid, ranN3Ip, qosId, targetToSourceContainer)
 	if err != nil {
 		return nil, err
 	}
@@ -591,4 +591,123 @@ func buildXnUeContextRelease(amfUeNgapId, ranUeNgapId int64, cause aper.Enumerat
 
 func getXnUeContextRelease(amfUeNgapId, ranUeNgapId int64, cause aper.Enumerated) ([]byte, error) {
 	return buildXnUeContextRelease(amfUeNgapId, ranUeNgapId, cause).MarshalBinary()
+}
+
+// buildHandoverRequired builds the N2 HANDOVER REQUIRED of the UE towards the target gNB (targetGnbId, targetTai).
+// The handover required transfer carries no direct forwarding path, the target gNB does not take DL forwarding.
+func buildHandoverRequired(amfUeNgapId, ranUeNgapId, pduSessionId int64, plmnId ie.PLMNIdentity, targetGnbId []byte, targetTai ie.TAI, sourceToTargetContainer []byte) (*message.HandoverRequired, error) {
+	encodedTransfer, err := ie.MarshalBinary(&ie.HandoverRequiredTransfer{})
+	if err != nil {
+		return nil, fmt.Errorf("error marshal handover required transfer: %v", err)
+	}
+	transfer := aper.OctetString(encodedTransfer)
+
+	return &message.HandoverRequired{
+		AMFUENGAPID: &ie.AMFUENGAPID{
+			Value: amfUeNgapId,
+		},
+		RANUENGAPID: &ie.RANUENGAPID{
+			Value: ranUeNgapId,
+		},
+		HandoverType: &ie.HandoverType{
+			Value: ie.HandoverTypePresentIntra5gs,
+		},
+		Cause: &ie.Cause{
+			Choice: &ie.CauseRadioNetwork{
+				Value: ie.CauseRadioNetworkPresentHandoverDesirableForRadioReason,
+			},
+		},
+		TargetID: &ie.TargetID{
+			Choice: &ie.TargetRANNodeID{
+				GlobalRANNodeID: &ie.GlobalRANNodeID{
+					Choice: &ie.GlobalGNBID{
+						PLMNIdentity: &plmnId,
+						GNBID: &ie.GNBID{
+							Choice: &ie.GNBIDForGNBID{
+								Value: aper.BitString{
+									Bytes:     targetGnbId,
+									BitLength: uint64(len(targetGnbId) * 8),
+								},
+							},
+						},
+					},
+				},
+				SelectedTAI: &targetTai,
+			},
+		},
+		PDUSessionResourceListHORqd: &ie.PDUSessionResourceListHORqd{
+			List: []ie.PDUSessionResourceItemHORqd{
+				{
+					PDUSessionID: &ie.PDUSessionID{
+						Value: pduSessionId,
+					},
+					HandoverRequiredTransfer: &transfer,
+				},
+			},
+		},
+		SourceToTargetTransparentContainer: &ie.SourceToTargetTransparentContainer{
+			Value: aper.OctetString(sourceToTargetContainer),
+		},
+	}, nil
+}
+
+func getHandoverRequired(amfUeNgapId, ranUeNgapId, pduSessionId int64, plmnId ie.PLMNIdentity, targetGnbId []byte, targetTai ie.TAI, sourceToTargetContainer []byte) ([]byte, error) {
+	handoverRequired, err := buildHandoverRequired(amfUeNgapId, ranUeNgapId, pduSessionId, plmnId, targetGnbId, targetTai, sourceToTargetContainer)
+	if err != nil {
+		return nil, err
+	}
+	return handoverRequired.MarshalBinary()
+}
+
+func buildHandoverNotify(amfUeNgapId, ranUeNgapId int64, plmnId ie.PLMNIdentity, tai ie.TAI, gnbId []byte) *message.HandoverNotify {
+	return &message.HandoverNotify{
+		AMFUENGAPID: &ie.AMFUENGAPID{
+			Value: amfUeNgapId,
+		},
+		RANUENGAPID: &ie.RANUENGAPID{
+			Value: ranUeNgapId,
+		},
+		UserLocationInformation: buildUserLocationInformationNR(plmnId, tai, gnbId),
+	}
+}
+
+func getHandoverNotify(amfUeNgapId, ranUeNgapId int64, plmnId ie.PLMNIdentity, tai ie.TAI, gnbId []byte) ([]byte, error) {
+	return buildHandoverNotify(amfUeNgapId, ranUeNgapId, plmnId, tai, gnbId).MarshalBinary()
+}
+
+func buildHandoverFailure(amfUeNgapId int64, cause aper.Enumerated) *message.HandoverFailure {
+	return &message.HandoverFailure{
+		AMFUENGAPID: &ie.AMFUENGAPID{
+			Value: amfUeNgapId,
+		},
+		Cause: &ie.Cause{
+			Choice: &ie.CauseRadioNetwork{
+				Value: cause,
+			},
+		},
+	}
+}
+
+func getHandoverFailure(amfUeNgapId int64, cause aper.Enumerated) ([]byte, error) {
+	return buildHandoverFailure(amfUeNgapId, cause).MarshalBinary()
+}
+
+func buildHandoverCancel(amfUeNgapId, ranUeNgapId int64, cause aper.Enumerated) *message.HandoverCancel {
+	return &message.HandoverCancel{
+		AMFUENGAPID: &ie.AMFUENGAPID{
+			Value: amfUeNgapId,
+		},
+		RANUENGAPID: &ie.RANUENGAPID{
+			Value: ranUeNgapId,
+		},
+		Cause: &ie.Cause{
+			Choice: &ie.CauseRadioNetwork{
+				Value: cause,
+			},
+		},
+	}
+}
+
+func getHandoverCancel(amfUeNgapId, ranUeNgapId int64, cause aper.Enumerated) ([]byte, error) {
+	return buildHandoverCancel(amfUeNgapId, ranUeNgapId, cause).MarshalBinary()
 }

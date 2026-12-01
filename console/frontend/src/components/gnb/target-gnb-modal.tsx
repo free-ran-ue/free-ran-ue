@@ -21,6 +21,8 @@ interface TargetGnbModalProps {
   imsi: string
   submitting: boolean
   onSubmit: (target: GnbEntry) => void
+  // interface the procedure runs on: 'xn' (default) needs Xn on both gNBs, 'n2' goes through the AMF
+  via?: 'xn' | 'n2'
 }
 
 // xnTargetIssue tells why a gNB cannot be the Xn target (handover target or NRDC secondary) of the source gNB.
@@ -31,15 +33,26 @@ function xnTargetIssue(source: GnbEntry, target: GnbEntry): string | null {
   return null
 }
 
+// n2TargetIssue tells why a gNB cannot be the N2 handover target of the source gNB. N2 needs no Xn,
+// but the target gNB's TAC, which identifies it to the AMF together with its gNB ID.
+function n2TargetIssue(_source: GnbEntry, target: GnbEntry): string | null {
+  if (target.status !== 'online') return 'offline'
+  if (!target.gnbInfo?.tac) return 'TAC unknown'
+  return null
+}
+
 export default function TargetGnbModal({
   isOpen, onClose, title, icon, sourceLabel, targetLabel, submitLabel, hint,
-  sourceGnb, imsi, submitting, onSubmit
+  sourceGnb, imsi, submitting, onSubmit, via = 'xn'
 }: TargetGnbModalProps) {
   const { gnbList } = useGnb()
 
-  const candidates = useMemo(() => gnbList
-    .filter(gnb => gnb.gnbInfo?.gnbId !== sourceGnb.gnbInfo?.gnbId)
-    .map(gnb => ({ gnb, issue: xnTargetIssue(sourceGnb, gnb) })), [gnbList, sourceGnb])
+  const candidates = useMemo(() => {
+    const targetIssue = via === 'n2' ? n2TargetIssue : xnTargetIssue
+    return gnbList
+      .filter(gnb => gnb.gnbInfo?.gnbId !== sourceGnb.gnbInfo?.gnbId)
+      .map(gnb => ({ gnb, issue: targetIssue(sourceGnb, gnb) }))
+  }, [gnbList, sourceGnb, via])
 
   const [targetId, setTargetId] = useState('')
 
@@ -114,7 +127,10 @@ export default function TargetGnbModal({
                 <span className={styles.optionName}>
                   {gnb.gnbInfo?.gnbName} <span className={styles.dim}>{id}</span>
                 </span>
-                <span className="mono">{gnb.connection?.ip}:{gnb.connection?.port}</span>
+                <span className="mono">
+                  {gnb.connection?.ip}:{gnb.connection?.port}
+                  {via === 'n2' && gnb.gnbInfo?.tac && <span className={styles.dim}> · TAC {gnb.gnbInfo.tac}</span>}
+                </span>
               </span>
               {issue && <span className={styles.issue}>{issue}</span>}
             </label>

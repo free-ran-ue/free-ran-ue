@@ -74,7 +74,7 @@ func TestBuildUeSecurityCapabilities(t *testing.T) {
 
 func TestXnHandoverRequestRoundTrip(t *testing.T) {
 	ulTeid := []byte{0x00, 0x00, 0x00, 0x07}
-	container, err := json.Marshal(xnHandoverContext{MobileIdentity5GS: "0102f839"})
+	container, err := json.Marshal(handoverContainer{MobileIdentity5GS: "0102f839"})
 	require.NoError(t, err)
 
 	encoded, err := getXnHandoverRequest(5, 4, testHandoverPlmnId, testHandoverSnssai, buildUeSecurityCapabilities(&nasIe.UESecCapability{IA2_128_5G: true}), ulTeid, "10.0.1.1", container)
@@ -85,7 +85,7 @@ func TestXnHandoverRequestRoundTrip(t *testing.T) {
 	handoverRequest, ok := decoded.(*message.HandoverRequest)
 	require.True(t, ok)
 
-	ctx, err := parseXnHandoverRequest(handoverRequest)
+	ctx, err := parseHandoverRequest(handoverRequest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), ctx.amfUeNgapId)
 	assert.Equal(t, ulTeid, ctx.ulTeid)
@@ -103,7 +103,7 @@ func TestXnHandoverRequestAcknowledgeRoundTrip(t *testing.T) {
 	container, err := json.Marshal(command)
 	require.NoError(t, err)
 
-	encoded, err := getXnHandoverRequestAcknowledge(5, 2, 4, []byte{0x00, 0x00, 0x00, 0x03}, "10.0.1.3", 1, container)
+	encoded, err := getHandoverRequestAcknowledge(5, 2, 4, []byte{0x00, 0x00, 0x00, 0x03}, "10.0.1.3", 1, container)
 	require.NoError(t, err)
 
 	decoded, err := message.Parse(encoded)

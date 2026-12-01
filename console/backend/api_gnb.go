@@ -217,3 +217,53 @@ func (cs *console) handleConsoleGnbUeHandoverTarget(c *gin.Context) {
 
 	cs.forwardXnTargetRequest(c, constant.API_REQUEST_GNB_UE_HANDOVER_TARGET, constant.API_REQUEST_GNB_UE_HANDOVER_TARGET_METHOD)
 }
+
+// handleConsoleGnbUeN2Handover hands a UE over to the target gNB (gNB ID + TAC) in the request over N2,
+// forwarding the request to the source gNB. The gNB validates the format of the target gNB ID and TAC.
+func (cs *console) handleConsoleGnbUeN2Handover(c *gin.Context) {
+	if err := authticate(c, cs.jwt.secret); err != nil {
+		cs.AuthLog.Warnln(err)
+		c.JSON(http.StatusUnauthorized, model.ConsoleGnbUeHandoverResponse{
+			Message: err.Error(),
+		})
+		return
+	}
+
+	var request model.ConsoleGnbUeN2HandoverRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		cs.GnbLog.Warnf("Failed to bind JSON: %v", err)
+		c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("Failed to bind JSON: %v", err)})
+		return
+	}
+	if request.TargetGnbId == "" || request.TargetTac == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "targetGnbId and targetTac are required"})
+		return
+	}
+
+	body, err := json.Marshal(model.GnbUeN2HandoverRequest{
+		Imsi:        request.Imsi,
+		TargetGnbId: request.TargetGnbId,
+		TargetTac:   request.TargetTac,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to marshal request: %v", err)})
+		return
+	}
+
+	uri := fmt.Sprintf("http://%s:%d%s", request.Ip, request.Port, constant.API_REQUEST_GNB_UE_N2_HANDOVER)
+
+	response, err := util.SendHttpRequest(uri, constant.API_REQUEST_GNB_UE_N2_HANDOVER_METHOD, map[string]string{"Content-Type": constant.APPLICATION_JSON}, body)
+	if err != nil {
+		cs.GnbLog.Warnln(err)
+		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
+		return
+	}
+
+	for key, values := range response.Headers {
+		for _, value := range values {
+			c.Header(key, value)
+		}
+	}
+
+	c.Data(response.StatusCode, constant.APPLICATION_JSON, response.Body)
+}
