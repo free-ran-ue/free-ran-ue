@@ -1,5 +1,6 @@
 .gitignore
 .npmignore
+.openapi-generator-ignore
 api.ts
 base.ts
 common.ts
@@ -32,6 +33,7 @@ docs/GNBApi.md
 docs/GnbInfo.md
 docs/GnbXnListen.md
 docs/MessageResponse.md
+docs/N2HandoverRequest.md
 docs/RanUe.md
 docs/Snssai.md
 docs/XnInterface.md

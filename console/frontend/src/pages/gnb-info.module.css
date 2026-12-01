@@ -26,6 +26,13 @@
   color: var(--text-3);
 }
 
+.handoverActions {
+  display: inline-flex;
+  gap: 0.4rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
 .stack {
   display: flex;
   flex-direction: column;

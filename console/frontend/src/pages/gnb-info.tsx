@@ -25,6 +25,7 @@ export default function GnbInfo() {
 
   const gnb = gnbList.find(gnb => gnb.gnbInfo?.gnbId === gnbId)
   const [handoverImsi, setHandoverImsi] = useState<string | null>(null)
+  const [handoverVia, setHandoverVia] = useState<'xn' | 'n2'>('xn')
   const [handoverSubmitting, setHandoverSubmitting] = useState(false)
   const [nrdcImsi, setNrdcImsi] = useState<string | null>(null)
   const [nrdcSubmitting, setNrdcSubmitting] = useState(false)
@@ -43,21 +44,31 @@ export default function GnbInfo() {
     return { xnDialIp: xn.listenIp, xnDialPort: xn.listenPort }
   }
 
-  const openHandover = (imsi: string) => {
+  const openHandover = (imsi: string, via: 'xn' | 'n2') => {
     refresh()
+    setHandoverVia(via)
     setHandoverImsi(imsi)
   }
 
-  const handleHandover = async (source: GnbWithConnection, imsi: string, target: GnbWithConnection) => {
+  // sendHandover triggers the handover on the source gNB: over Xn with the target gNB's Xn listen address,
+  // or over N2 with the target gNB's ID and TAC, through the AMF
+  const sendHandover = async (source: GnbWithConnection, imsi: string, target: GnbWithConnection, via: 'xn' | 'n2') => {
+    const sourceApi = { ip: source.connection?.ip || '', port: source.connection?.port || 0, imsi: imsi }
+    if (via === 'n2') {
+      return gnbApi.apiConsoleGnbUeHandoverN2Post({
+        ...sourceApi,
+        targetGnbId: target.gnbInfo?.gnbId || '',
+        targetTac: target.gnbInfo?.tac || ''
+      }, authOptions())
+    }
+    const xnDialTarget = await getXnDialTarget(target)
+    return gnbApi.apiConsoleGnbUeHandoverTargetPost({ ...sourceApi, ...xnDialTarget }, authOptions())
+  }
+
+  const handleHandover = async (source: GnbWithConnection, imsi: string, target: GnbWithConnection, via: 'xn' | 'n2') => {
     setHandoverSubmitting(true)
     try {
-      const xnDialTarget = await getXnDialTarget(target)
-      const response = await gnbApi.apiConsoleGnbUeHandoverTargetPost({
-        ip: source.connection?.ip || '',
-        port: source.connection?.port || 0,
-        imsi: imsi,
-        ...xnDialTarget
-      }, authOptions())
+      const response = await sendHandover(source, imsi, target, via)
 
       addSuccess(response.data.message || `UE ${imsi} handed over to ${target.gnbInfo?.gnbName}`)
       setHandoverImsi(null)
@@ -143,16 +154,19 @@ export default function GnbInfo() {
       <TargetGnbModal
         isOpen={handoverImsi !== null}
         onClose={() => { if (!handoverSubmitting) setHandoverImsi(null) }}
-        title="Xn Handover"
+        title={handoverVia === 'n2' ? 'N2 Handover' : 'Xn Handover'}
         icon={<IconHandover size={20} />}
         sourceLabel="Source gNB"
         targetLabel="Target gNB"
         submitLabel="Handover"
-        hint="Any online gNB with Xn enabled can be selected. The UE must be in single connection."
+        hint={handoverVia === 'n2'
+          ? 'Any online gNB can be selected, it is identified to the AMF by its gNB ID and TAC. The target gNB may be served by another AMF. The UE must be in single connection.'
+          : 'Any online gNB with Xn enabled can be selected. The UE must be in single connection.'}
         sourceGnb={gnb}
         imsi={handoverImsi || ''}
         submitting={handoverSubmitting}
-        onSubmit={target => handleHandover(gnb, handoverImsi!, target)}
+        via={handoverVia}
+        onSubmit={target => handleHandover(gnb, handoverImsi!, target, handoverVia)}
       />
       <TargetGnbModal
         isOpen={nrdcImsi !== null}
@@ -187,7 +201,9 @@ export default function GnbInfo() {
 
       <div className={styles.facts}>
         <KeyValue label="gNB ID">{info?.gnbId || '—'}</KeyValue>
-        <KeyValue label="PLMN ID">{info?.plmnId || '—'}</KeyValue>
+        <KeyValue label="PLMN ID / TAC">
+          {info?.plmnId || '—'} <span className={styles.sep}>·</span> TAC {info?.tac || 'N/A'}
+        </KeyValue>
         <KeyValue label="S-NSSAI">
           SST {info?.snssai?.sst || 'N/A'} <span className={styles.sep}>·</span> SD {info?.snssai?.sd || 'N/A'}
         </KeyValue>
@@ -241,16 +257,28 @@ export default function GnbInfo() {
                           />
                         </td>
                         <td className={table.right}>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon={<IconHandover size={15} />}
-                            disabled={dc}
-                            title={dc ? 'Only single connection UE can be handed over, turn off DC first' : 'Hand over this UE to another gNB'}
-                            onClick={() => openHandover(ue.imsi!)}
-                          >
-                            Handover
-                          </Button>
+                          <span className={styles.handoverActions}>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={<IconHandover size={15} />}
+                              disabled={dc}
+                              title={dc ? 'Only single connection UE can be handed over, turn off DC first' : 'Hand over this UE to another gNB over Xn'}
+                              onClick={() => openHandover(ue.imsi!, 'xn')}
+                            >
+                              Xn
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={<IconHandover size={15} />}
+                              disabled={dc}
+                              title={dc ? 'Only single connection UE can be handed over, turn off DC first' : 'Hand over this UE to another gNB over N2, through the AMF'}
+                              onClick={() => openHandover(ue.imsi!, 'n2')}
+                            >
+                              N2
+                            </Button>
+                          </span>
                         </td>
                       </tr>
                     )

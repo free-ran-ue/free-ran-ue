@@ -15,6 +15,7 @@ type GnbInfo struct {
 	GnbName string `json:"gnbName"`
 
 	PlmnId string `json:"plmnId"`
+	Tac    string `json:"tac"`
 
 	Snssai SnssaiIE `json:"snssai"`
 
@@ -67,6 +68,25 @@ type GnbUeXnTargetRequest struct {
 	Imsi       string `json:"imsi"`
 	XnDialIp   string `json:"xnDialIp"`
 	XnDialPort int    `json:"xnDialPort"`
+}
+
+// GnbUeN2HandoverRequest is sent to the source gNB to hand a UE over to the target gNB over N2.
+// TargetGnbId (3 or 4 bytes of hex) and TargetTac (3 bytes of hex) must match what the target gNB sent in its NG setup.
+type GnbUeN2HandoverRequest struct {
+	Imsi        string `json:"imsi"`
+	TargetGnbId string `json:"targetGnbId"`
+	TargetTac   string `json:"targetTac"`
+}
+
+// ConsoleGnbUeN2HandoverRequest triggers an N2 handover of a UE on the source gNB (ip/port)
+// towards the target gNB identified by its gNB ID and TAC, typically taken from the target gNB's info API.
+type ConsoleGnbUeN2HandoverRequest struct {
+	Ip   string `json:"ip"`
+	Port int    `json:"port"`
+	Imsi string `json:"imsi"`
+
+	TargetGnbId string `json:"targetGnbId"`
+	TargetTac   string `json:"targetTac"`
 }
 
 // ConsoleGnbUeXnTargetRequest triggers an NRDC modify or a handover of a UE on the source gNB (ip/port)

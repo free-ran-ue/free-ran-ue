@@ -669,6 +669,11 @@ func (g *Gnb) closeRanConnection(ranUe *RanUe) {
 		g.RanLog.Errorf("Error closing UE connection: %v", err)
 	}
 	g.RanLog.Infof("Closed UE connection from: %v", ranUe.GetN1Conn().RemoteAddr())
+	// a handed out UE is released by its handover procedure, after the release of the UE at this gNB (Xn UE context
+	// release or UE context release command), which still has to find the UE
+	if ranUe.GetHandoverState() == HandoverStateHandedOut {
+		return
+	}
 	g.releaseUeLocally(ranUe)
 }
 
@@ -1144,6 +1149,12 @@ func (g *Gnb) initApiRoutes() util.Routes {
 			Pattern:     constant.API_GNB_UE_HANDOVER_TARGET,
 			HandlerFunc: withLogging("Console GNB UE Handover Target", g.ApiLog, g.handleConsoleGnbUeHandoverTarget),
 		},
+		{
+			Name:        "Console GNB UE N2 Handover",
+			Method:      constant.API_GNB_UE_N2_HANDOVER_METHOD,
+			Pattern:     constant.API_GNB_UE_N2_HANDOVER,
+			HandlerFunc: withLogging("Console GNB UE N2 Handover", g.ApiLog, g.handleConsoleGnbUeN2Handover),
+		},
 	}
 }
 
@@ -1168,6 +1179,7 @@ func withLogging(name string, lg loggergoModel.LoggerInterface, handler gin.Hand
 
 func (g *Gnb) handleConsoleGnbInfo(c *gin.Context) {
 	plmnId := util.PlmnIdToModels(g.plmnId)
+	tai := util.TaiToModels(g.tai)
 	snssai := util.SNssaiToModels(g.snssai)
 
 	ranUeList := []consoleModel.RanUeInfo{}
@@ -1196,6 +1208,7 @@ func (g *Gnb) handleConsoleGnbInfo(c *gin.Context) {
 			GnbName: g.gnbName,
 
 			PlmnId: plmnId.Mcc + plmnId.Mnc,
+			Tac:    tai.Tac,
 
 			Snssai: consoleModel.SnssaiIE{
 				Sst: strconv.Itoa(int(snssai.Sst)),

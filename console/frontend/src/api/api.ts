@@ -468,6 +468,12 @@ export interface GnbInfo {
     'plmnId'?: string;
     /**
      * 
+     * @type {string}
+     * @memberof GnbInfo
+     */
+    'tac'?: string;
+    /**
+     * 
      * @type {Snssai}
      * @memberof GnbInfo
      */
@@ -528,6 +534,43 @@ export interface MessageResponse {
      * @memberof MessageResponse
      */
     'message'?: string;
+}
+/**
+ * 
+ * @export
+ * @interface N2HandoverRequest
+ */
+export interface N2HandoverRequest {
+    /**
+     * Source gNB API IP
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'ip': string;
+    /**
+     * Source gNB API port
+     * @type {number}
+     * @memberof N2HandoverRequest
+     */
+    'port': number;
+    /**
+     * 
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'imsi': string;
+    /**
+     * Target gNB ID, 3 or 4 bytes of hex
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'targetGnbId': string;
+    /**
+     * TAC of the target gNB, 3 bytes of hex
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'targetTac': string;
 }
 /**
  * 
@@ -948,6 +991,46 @@ export const GNBApiAxiosParamCreator = function (configuration?: Configuration) 
             };
         },
         /**
+         * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+         * @summary N2 Handover UE to Target gNB
+         * @param {N2HandoverRequest} n2HandoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeHandoverN2Post: async (n2HandoverRequest: N2HandoverRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'n2HandoverRequest' is not null or undefined
+            assertParamExists('apiConsoleGnbUeHandoverN2Post', 'n2HandoverRequest', n2HandoverRequest)
+            const localVarPath = `/api/console/gnb/ue/handover/n2`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(n2HandoverRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
          * @summary Xn Handover UE to Target gNB
          * @param {XnTargetRequest} xnTargetRequest 
@@ -1131,6 +1214,19 @@ export const GNBApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+         * @summary N2 Handover UE to Target gNB
+         * @param {N2HandoverRequest} n2HandoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiConsoleGnbUeHandoverN2Post(n2HandoverRequest: N2HandoverRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MessageResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiConsoleGnbUeHandoverN2Post(n2HandoverRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['GNBApi.apiConsoleGnbUeHandoverN2Post']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
          * @summary Xn Handover UE to Target gNB
          * @param {XnTargetRequest} xnTargetRequest 
@@ -1203,6 +1299,16 @@ export const GNBApiFactory = function (configuration?: Configuration, basePath?:
             return localVarFp.apiConsoleGnbInfoPost(apiConsoleGnbInfoPostRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+         * @summary N2 Handover UE to Target gNB
+         * @param {N2HandoverRequest} n2HandoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeHandoverN2Post(n2HandoverRequest: N2HandoverRequest, options?: RawAxiosRequestConfig): AxiosPromise<MessageResponse> {
+            return localVarFp.apiConsoleGnbUeHandoverN2Post(n2HandoverRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
          * @summary Xn Handover UE to Target gNB
          * @param {XnTargetRequest} xnTargetRequest 
@@ -1262,6 +1368,18 @@ export class GNBApi extends BaseAPI {
      */
     public apiConsoleGnbInfoPost(apiConsoleGnbInfoPostRequest: ApiConsoleGnbInfoPostRequest, options?: RawAxiosRequestConfig) {
         return GNBApiFp(this.configuration).apiConsoleGnbInfoPost(apiConsoleGnbInfoPostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+     * @summary N2 Handover UE to Target gNB
+     * @param {N2HandoverRequest} n2HandoverRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof GNBApi
+     */
+    public apiConsoleGnbUeHandoverN2Post(n2HandoverRequest: N2HandoverRequest, options?: RawAxiosRequestConfig) {
+        return GNBApiFp(this.configuration).apiConsoleGnbUeHandoverN2Post(n2HandoverRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -53,11 +53,11 @@ func TestXnHandoverContextSourceXnPeer(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("10.0.1.9"), Port: 50000}
 
 	// the source gNB must advertise its Xn address, the target gNB has no config Xn peer to fall back to
-	missing := xnHandoverContext{MobileIdentity5GS: "01"}
+	missing := handoverContainer{MobileIdentity5GS: "01"}
 	_, err := missing.sourceXnPeer(remote)
 	assert.Error(t, err)
 
-	explicit := xnHandoverContext{MobileIdentity5GS: "01", SourceXnIp: "10.0.1.2", SourceXnPort: 31415}
+	explicit := handoverContainer{MobileIdentity5GS: "01", SourceXnIp: "10.0.1.2", SourceXnPort: 31415}
 	raw, err := json.Marshal(explicit)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mobileIdentity5GS":"01","sourceXnIp":"10.0.1.2","sourceXnPort":31415}`, string(raw))
@@ -65,7 +65,7 @@ func TestXnHandoverContextSourceXnPeer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, xnPeer{ip: "10.0.1.2", port: 31415}, *peer)
 
-	unspecified := xnHandoverContext{MobileIdentity5GS: "01", SourceXnIp: "0.0.0.0", SourceXnPort: 31415}
+	unspecified := handoverContainer{MobileIdentity5GS: "01", SourceXnIp: "0.0.0.0", SourceXnPort: 31415}
 	peer, err = unspecified.sourceXnPeer(remote)
 	require.NoError(t, err)
 	assert.Equal(t, xnPeer{ip: "10.0.1.9", port: 31415}, *peer)

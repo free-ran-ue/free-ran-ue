@@ -68,6 +68,17 @@ func (d *ngapDispatcher) dispatch(g *Gnb, ngapRaw []byte) {
 	case *message.PathSwitchRequestFailure:
 		g.NgapLog.Debugln("Processing NGAP Path Switch Request Failure")
 		d.pathSwitchRequestFailureProcessor(g, msg)
+	case *message.HandoverRequest:
+		g.NgapLog.Debugln("Processing NGAP Handover Request")
+		d.handoverRequestProcessor(g, msg)
+	case *message.HandoverCommand:
+		g.NgapLog.Debugln("Processing NGAP Handover Command")
+		d.handoverCommandProcessor(g, msg)
+	case *message.HandoverPreparationFailure:
+		g.NgapLog.Debugln("Processing NGAP Handover Preparation Failure")
+		d.handoverPreparationFailureProcessor(g, msg)
+	case *message.HandoverCancelAcknowledge:
+		g.NgapLog.Infoln("Received NGAP Handover Cancel Acknowledge")
 	default:
 		g.NgapLog.Warnf("Unknown NGAP PDU message: %T", ngapMsg)
 	}
@@ -294,6 +305,15 @@ func (d *ngapDispatcher) ueContextReleaseProcessor(g *Gnb, msg *message.UEContex
 	}
 	g.NgapLog.Tracef("Sent %d bytes of ngap ue context release complete message to AMF", n)
 	g.NgapLog.Debugln("Send ngap ue context release complete message to AMF")
+
+	// the AMF releases the source side of an N2 handover after the target gNB notified the UE's arrival
+	if ranUe.GetHandoverState() == HandoverStateHandedOut {
+		select {
+		case ranUe.GetHandoverReleaseChan() <- xnUeContextReleaseResult(msg):
+		default:
+		}
+		return
+	}
 
 	util.SignalComplete(ranUe.GetUeContextReleaseCompleteChan())
 }
