@@ -1,6 +1,7 @@
 package gnb
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -8,11 +9,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	consoleModel "github.com/free-ran-ue/free-ran-ue/v2/console/model"
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
 	"github.com/free-ran-ue/free-ran-ue/v2/model"
+	"github.com/free-ran-ue/util"
 	nasIe "github.com/free5gc/nas/ie"
 	"github.com/free5gc/ngap/ie"
 	"github.com/free5gc/ngap/message"
@@ -104,6 +107,19 @@ func parseXnHandoverRequestAcknowledge(msg *message.HandoverRequestAcknowledge) 
 		return model.HandoverCommand{}, fmt.Errorf("missing target to source transparent container")
 	}
 	return parseTargetToSourceContainer(msg.TargetToSourceTransparentContainer.Value)
+}
+
+// handoverCommand is the handover command this (target) gNB gives the UE through the source gNB: its RAN control plane
+// and data plane addresses, and its TAI.
+func (g *Gnb) handoverCommand() model.HandoverCommand {
+	tai := util.TaiToModels(g.tai)
+	return model.HandoverCommand{
+		RanControlPlaneIp:   g.ranControlPlaneIp,
+		RanControlPlanePort: g.ranControlPlanePort,
+		RanDataPlaneIp:      g.ranDataPlaneIp,
+		RanDataPlanePort:    g.ranDataPlanePort,
+		Tai:                 &model.HandoverTai{Mcc: tai.PlmnId.Mcc, Mnc: tai.PlmnId.Mnc, Tac: tai.Tac},
+	}
 }
 
 // parseTargetToSourceContainer decodes the target gNB's addresses that the target gNB put in the
@@ -400,12 +416,7 @@ func xnHandoverRequestProcessor(g *Gnb, conn net.Conn, imsi string, msg *message
 		return
 	}
 
-	container, err := json.Marshal(model.HandoverCommand{
-		RanControlPlaneIp:   g.ranControlPlaneIp,
-		RanControlPlanePort: g.ranControlPlanePort,
-		RanDataPlaneIp:      g.ranDataPlaneIp,
-		RanDataPlanePort:    g.ranDataPlanePort,
-	})
+	container, err := json.Marshal(g.handoverCommand())
 	if err == nil {
 		var ack []byte
 		ack, err = getHandoverRequestAcknowledge(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID, ranUe.GetDlTeid(), g.ranN3Ip, 1, container)
@@ -503,7 +514,24 @@ func (g *Gnb) addPendingHandover(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) handleHandoverInConnection(ctx context.Context, conn net.Conn, imsi string) {
+// parseHandoverComplete parses the first message of a UE arriving by handover, "handover complete <imsi>". The UE may
+// send a NAS message right after it (mobility registration update), which can be read with it: it is returned as uplinkNas.
+func parseHandoverComplete(firstMessage []byte) (imsi string, uplinkNas []byte) {
+	rest := bytes.TrimLeft(bytes.TrimPrefix(firstMessage, []byte(constant.UE_HANDOVER_COMPLETE)), " ")
+	end := bytes.IndexFunc(rest, func(r rune) bool {
+		return r != '-' && (r < '0' || r > '9') && (r < 'a' || r > 'z')
+	})
+	if end < 0 {
+		return strings.TrimSpace(string(rest)), nil
+	}
+	imsi = string(rest[:end])
+	if uplinkNas = bytes.TrimLeft(rest[end:], " \r\n"); len(uplinkNas) == 0 {
+		uplinkNas = nil
+	}
+	return imsi, uplinkNas
+}
+
+func (g *Gnb) handleHandoverInConnection(ctx context.Context, conn net.Conn, imsi string, uplinkNas []byte) {
 	value, ok := g.pendingHandoverUes.LoadAndDelete(imsi)
 	if !ok {
 		g.RanLog.Warnf("No pending handover for UE %s from %v, close connection", imsi, conn.RemoteAddr())
@@ -522,6 +550,15 @@ func (g *Gnb) handleHandoverInConnection(ctx context.Context, conn net.Conn, ims
 	if err := g.processUeHandoverIn(ranUe); err != nil {
 		g.XnLog.Errorf("Error process UE %s handover (target): %v", imsi, err)
 		return
+	}
+
+	// a NAS message the UE sent right after its arrival, relayed after the AMF knows the UE is here
+	if uplinkNas != nil {
+		if err := g.sendUplinkNas(ranUe, uplinkNas, "uplink NAS"); err != nil {
+			g.NgapLog.Errorf("Error relay uplink NAS of UE %s: %v", imsi, err)
+		} else {
+			g.NasLog.Infof("Relayed uplink NAS of UE %s to AMF", imsi)
+		}
 	}
 
 	g.waitUeRelease(ctx, ranUe)

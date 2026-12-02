@@ -93,6 +93,8 @@ type Ue struct {
 
 	nrdc
 
+	connectedNas
+
 	ueTunnelDeviceName string
 	ignoreSetupTunnel  bool
 	ueTunnelDevice     *water.Interface
@@ -351,6 +353,8 @@ func (u *Ue) processUeRegistration() error {
 		return err
 	}
 
+	u.setNgKsi(authenticationRequest.Ngksi)
+
 	// calculate for RES* and send nas authentication response
 	rand, autn := authenticationRequest.AuthParamRAND5GAuthChlg.Rand, authenticationRequest.AuthParamAUTN5GAuthChlg.Autn
 
@@ -433,9 +437,11 @@ func (u *Ue) processUeRegistration() error {
 	u.NasLog.Debugln("Send NAS Security Mode Complete Message to RAN")
 
 	// receive nas registration accept
-	if _, err := readAndDecodeNas[*message.RegAccept](u, "NAS Registration Accept"); err != nil {
+	registrationAccept, err := readAndDecodeNas[*message.RegAccept](u, "NAS Registration Accept")
+	if err != nil {
 		return err
 	}
+	u.updateRegistration(registrationAccept.GUTI5G, registrationAccept.TAIList)
 
 	// send nas registration complete message to RAN
 	nasRegistrationCompleteMessage := getNasRegistrationCompleteMessage()
@@ -455,9 +461,11 @@ func (u *Ue) processUeRegistration() error {
 	u.NasLog.Debugln("Send NAS Registration Complete Message to RAN")
 
 	// receive nas configuration update command
-	if _, err := readAndDecodeNas[*message.CfgUpdateCmd](u, "NAS Configuration Update Command"); err != nil {
+	configurationUpdateCommand, err := readAndDecodeNas[*message.CfgUpdateCmd](u, "NAS Configuration Update Command")
+	if err != nil {
 		return err
 	}
+	u.updateRegistration(configurationUpdateCommand.GUTI5G, configurationUpdateCommand.TAIList)
 
 	u.RanLog.Infoln("UE Registration finished")
 	return nil
@@ -630,6 +638,8 @@ func (u *Ue) waitForRanMessage(ctx context.Context, wg *sync.WaitGroup) {
 			if err := u.handleHandoverCommand(strings.TrimSpace(strings.TrimPrefix(ranMessage, constant.UE_HANDOVER_COMMAND))); err != nil {
 				u.RanLog.Errorf("Error handle handover command: %+v", err)
 			}
+		case isNasMessage(buffer[:n]):
+			u.handleDownlinkNas(append([]byte(nil), buffer[:n]...))
 		default:
 			u.RanLog.Warnf("Received unknown message from RAN: %+v", buffer[:n])
 		}
@@ -936,5 +946,15 @@ func (u *Ue) handleHandoverCommand(payload string) error {
 	}
 
 	u.RanLog.Infof("Handover to RAN %s:%d completed", command.RanControlPlaneIp, command.RanControlPlanePort)
+
+	// TS 23.502 4.9.1.3.3: the UE does a mobility registration update when the target TAI is not in its registration area
+	if command.Tai != nil && !u.inRegistrationArea(*command.Tai) {
+		u.NasLog.Infof("TAI %s%s-%s is not in the registration area", command.Tai.Mcc, command.Tai.Mnc, command.Tai.Tac)
+		go func() {
+			if err := u.processMobilityRegistrationUpdate(); err != nil {
+				u.NasLog.Errorf("Error mobility registration update: %+v", err)
+			}
+		}()
+	}
 	return nil
 }

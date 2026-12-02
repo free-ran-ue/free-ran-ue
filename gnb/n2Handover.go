@@ -244,12 +244,7 @@ func (d *ngapDispatcher) handoverRequestProcessor(g *Gnb, msg *message.HandoverR
 	ranUe, err := g.admitIncomingN2Handover(msg)
 	if err == nil {
 		var container, ack []byte
-		container, err = json.Marshal(model.HandoverCommand{
-			RanControlPlaneIp:   g.ranControlPlaneIp,
-			RanControlPlanePort: g.ranControlPlanePort,
-			RanDataPlaneIp:      g.ranDataPlaneIp,
-			RanDataPlanePort:    g.ranDataPlanePort,
-		})
+		container, err = json.Marshal(g.handoverCommand())
 		if err == nil {
 			ack, err = getHandoverRequestAcknowledge(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID, ranUe.GetDlTeid(), g.ranN3Ip, 1, container)
 		}
