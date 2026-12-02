@@ -529,17 +529,6 @@ func (g *Gnb) setupN1(ranUe *RanUe, ueRegistrationRequest []byte) error {
 	return nil
 }
 
-func (g *Gnb) releaseN1(ranUe *RanUe) error {
-	g.RanLog.Infoln("Waiting for UE to release N1")
-
-	if err := g.processUeDeRegistration(ranUe); err != nil {
-		return fmt.Errorf("error processing UE deregistration: %v", err)
-	}
-
-	g.RanLog.Infoln("N1 released")
-	return nil
-}
-
 func (g *Gnb) startGtpProcessor(ctx context.Context) {
 	g.GtpLog.Infoln("Starting GTP processor")
 
@@ -619,8 +608,8 @@ func (g *Gnb) handleNewRanConnection(ctx context.Context, conn net.Conn) {
 	copy(firstMessage, buffer[:n])
 
 	if strings.HasPrefix(string(firstMessage), constant.UE_HANDOVER_COMPLETE) {
-		imsi := strings.TrimSpace(strings.TrimPrefix(string(firstMessage), constant.UE_HANDOVER_COMPLETE))
-		g.handleHandoverInConnection(ctx, conn, imsi)
+		imsi, uplinkNas := parseHandoverComplete(firstMessage)
+		g.handleHandoverInConnection(ctx, conn, imsi, uplinkNas)
 		return
 	}
 
@@ -652,16 +641,33 @@ func (g *Gnb) handleRanConnection(ctx context.Context, ranUe *RanUe, registratio
 	g.waitUeRelease(ctx, ranUe)
 }
 
+// waitUeRelease serves a connected UE until it leaves this gNB. Every NAS message from the UE is relayed to the AMF
+// (e.g. deregistration request, mobility registration update), and the NAS messages from the AMF are relayed to the
+// UE by the NGAP dispatcher. The UE leaves when the AMF releases its UE context, or when it closes its connection:
+// after a handover, or after its deregistration, which the AMF follows with the UE context release.
 func (g *Gnb) waitUeRelease(ctx context.Context, ranUe *RanUe) {
-	if err := g.releaseN1(ranUe); err != nil {
+	imsi := ranUe.GetMobileIdentityIMSI()
+	g.RanLog.Infof("UE %s connected, relaying its NAS messages", imsi)
+
+	relayDone := make(chan error, 1)
+	go func() { relayDone <- g.relayConnectedUplinkNas(ranUe) }()
+
+	select {
+	case <-ranUe.GetUeContextReleaseCompleteChan():
+		g.RanLog.Infof("UE %s context released by AMF", imsi)
+	case err := <-relayDone:
 		if ranUe.GetHandoverState() == HandoverStateHandedOut {
-			g.RanLog.Infof("UE %s left by handover", ranUe.GetMobileIdentityIMSI())
+			g.RanLog.Infof("UE %s left by handover", imsi)
 			return
 		}
-		g.RanLog.Errorf("Error releasing N1: %v", err)
-		return
+		g.RanLog.Debugf("UE %s connection closed: %v", imsi, err)
+		if err := util.WaitComplete(ranUe.GetUeContextReleaseCompleteChan(), 10*time.Second); err != nil {
+			g.RanLog.Errorf("UE %s closed its connection without UE context release: %v", imsi, err)
+			return
+		}
+		g.RanLog.Infof("UE %s N1 released", imsi)
+	case <-ctx.Done():
 	}
-	g.RanLog.Infof("UE %s N1 released", ranUe.GetMobileIdentityIMSI())
 }
 
 func (g *Gnb) closeRanConnection(ranUe *RanUe) {
@@ -815,7 +821,29 @@ func (g *Gnb) relayUplinkNas(ranUe *RanUe, label string) error {
 	g.NasLog.Tracef("Received %d bytes of %s from UE", n, label)
 	g.NasLog.Debugf("Receive %s from UE", label)
 
-	uplinkNasTransport, err := getUplinkNasTransport(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), g.plmnId, g.tai, buf[:n], g.gnbId)
+	return g.sendUplinkNas(ranUe, buf[:n], label)
+}
+
+// relayConnectedUplinkNas relays every NAS message from a connected UE to the AMF, until the UE connection is closed.
+// The messages are security protected, so they are not decoded here.
+func (g *Gnb) relayConnectedUplinkNas(ranUe *RanUe) error {
+	buf := make([]byte, 1024)
+	for {
+		n, err := ranUe.GetN1Conn().Read(buf)
+		if err != nil {
+			return err
+		}
+		g.NasLog.Tracef("Received %d bytes of uplink NAS from UE %s", n, ranUe.GetMobileIdentityIMSI())
+		if err := g.sendUplinkNas(ranUe, buf[:n], "uplink NAS"); err != nil {
+			g.NgapLog.Errorf("Error relay uplink NAS of UE %s: %v", ranUe.GetMobileIdentityIMSI(), err)
+			continue
+		}
+		g.NasLog.Infof("Relayed uplink NAS of UE %s to AMF", ranUe.GetMobileIdentityIMSI())
+	}
+}
+
+func (g *Gnb) sendUplinkNas(ranUe *RanUe, nasPdu []byte, label string) error {
+	uplinkNasTransport, err := getUplinkNasTransport(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), g.plmnId, g.tai, nasPdu, g.gnbId)
 	if err != nil {
 		return fmt.Errorf("error get uplink nas transport: %v", err)
 	}
@@ -997,22 +1025,6 @@ func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (e
 		return fmt.Errorf("error waiting for pdu session modify indication to complete: %v", err)
 	}
 	g.NgapLog.Infof("UE %s PDU session modify indication completed", ranUe.GetMobileIdentityIMSI())
-	return nil
-}
-
-func (g *Gnb) processUeDeRegistration(ranUe *RanUe) error {
-	g.RanLog.Infoln("Waiting for UE to deregister")
-
-	// receive ue deregistration request from UE and send to AMF
-	if err := g.relayUplinkNas(ranUe, "UE Deregistration Request"); err != nil {
-		return err
-	}
-
-	// wait dispatcher to receive ue deregistration accept from AMF
-	if err := util.WaitComplete(ranUe.GetUeContextReleaseCompleteChan(), 10*time.Second); err != nil {
-		return fmt.Errorf("error waiting for ue context release to complete: %v", err)
-	}
-	g.RanLog.Infoln("UE deregistration complete")
 	return nil
 }
 

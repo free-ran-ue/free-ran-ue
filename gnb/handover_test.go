@@ -1,6 +1,7 @@
 package gnb
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -231,4 +232,38 @@ func TestRanUeHandoverStateTransition(t *testing.T) {
 	assert.True(t, ranUe.CompareAndSetHandoverState(HandoverStateNone, HandoverStatePreparing))
 	assert.False(t, ranUe.CompareAndSetHandoverState(HandoverStateNone, HandoverStatePreparing))
 	assert.Equal(t, HandoverStatePreparing, ranUe.GetHandoverState())
+}
+
+func TestParseHandoverComplete(t *testing.T) {
+	nas := []byte{0x7e, 0x02, 0x12, 0x34, 0x20, 0x0a}
+	testCases := map[string]struct {
+		message []byte
+		imsi    string
+		nas     []byte
+	}{
+		"handover complete only": {
+			message: []byte("handover complete imsi-208930000000001"),
+			imsi:    "imsi-208930000000001",
+		},
+		"trailing newline": {
+			message: []byte("handover complete imsi-208930000000001\n"),
+			imsi:    "imsi-208930000000001",
+		},
+		"read with a NAS message": {
+			message: append([]byte("handover complete imsi-208930000000001"), nas...),
+			imsi:    "imsi-208930000000001",
+			nas:     nas,
+		},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			imsi, uplinkNas := parseHandoverComplete(testCase.message)
+			if imsi != testCase.imsi {
+				t.Fatalf("imsi %q, want %q", imsi, testCase.imsi)
+			}
+			if !bytes.Equal(uplinkNas, testCase.nas) {
+				t.Fatalf("uplink NAS %v, want %v", uplinkNas, testCase.nas)
+			}
+		})
+	}
 }
