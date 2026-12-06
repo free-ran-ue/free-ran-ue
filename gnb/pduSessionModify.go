@@ -2,6 +2,7 @@ package gnb
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
@@ -22,17 +23,33 @@ func (d *ngapDispatcher) pduSessionResourceModifyRequestProcessor(g *Gnb, msg *m
 	}
 	ue := value.(*RanUe)
 
-	items := msg.PDUSessionResourceModifyListModReq.List
-	counts := make(map[int64]int, len(items))
-	for _, item := range items {
-		if item.PDUSessionID != nil {
-			counts[item.PDUSessionID.Value]++
-		}
+	response, updated, err := buildModifyResponse(msg, ue, g.ranN3Ip)
+	if err != nil {
+		g.NgapLog.Errorf("Error preparing PDU session resource modify response: %v", err)
+		return
+	}
+	raw, err := response.MarshalBinary()
+	if err != nil {
+		g.NgapLog.Errorf("Error encoding PDU session resource modify response: %v", err)
+		return
 	}
 
+	if updated != nil {
+		//<TS 38.413 V17.14.0>**§8.2.3.2: Update the uplink endpoint for the bearer identified by the DL NG-U UP TNL Information.**
+		g.recordUlEndpoint(&ue.ulEndpoint, updated.GTPTEID.Value, updated.TransportLayerAddress)
+	}
+	if _, err := g.n2Conn.Write(raw); err != nil {
+		g.NgapLog.Errorf("Error sending PDU session resource modify response: %v", err)
+	}
+}
+
+func buildModifyResponse(msg *message.PDUSessionResourceModifyRequest, ue *RanUe, ranN3IP string) (*message.PDUSessionResourceModifyResponse, *ie.GTPTunnel, error) {
+	items := msg.PDUSessionResourceModifyListModReq.List
+	counts := countModifySessionIDs(items)
 	modified := &ie.PDUSessionResourceModifyListModRes{}
 	failed := &ie.PDUSessionResourceFailedToModifyListModRes{}
 	var updated *ie.GTPTunnel
+
 	for _, item := range items {
 		if item.PDUSessionID == nil {
 			continue
@@ -44,22 +61,11 @@ func (d *ngapDispatcher) pduSessionResourceModifyRequestProcessor(g *Gnb, msg *m
 		}
 		delete(counts, id)
 
-		var tunnel *ie.GTPTunnel
-		var cause *ie.Cause
-		if count > 1 {
-			cause = &ie.Cause{Choice: &ie.CauseRadioNetwork{Value: ie.CauseRadioNetworkPresentMultiplePDUSessionIDInstances}}
-		} else {
-			tunnel, cause = n3TunnelToModify(item, ue, g.ranN3Ip)
-		}
-		if cause == nil && item.NASPDU != nil && !forwardModifyNAS(ue, item.NASPDU.Value) {
-			cause = &ie.Cause{Choice: &ie.CauseRadioNetwork{Value: ie.CauseRadioNetworkPresentFailureInRadioInterfaceProcedure}}
-		}
-
+		tunnel, cause := prepareModifySession(item, count, ue, ranN3IP)
 		if cause != nil {
 			raw, err := ie.MarshalBinary(&ie.PDUSessionResourceModifyUnsuccessfulTransfer{Cause: cause})
 			if err != nil {
-				g.NgapLog.Errorf("Error encoding PDU session resource modify failure: %v", err)
-				return
+				return nil, nil, fmt.Errorf("encode failure transfer for PDU session %d: %w", id, err)
 			}
 			transfer := aper.OctetString(raw)
 			failed.List = append(failed.List, ie.PDUSessionResourceFailedToModifyItemModRes{
@@ -71,8 +77,7 @@ func (d *ngapDispatcher) pduSessionResourceModifyRequestProcessor(g *Gnb, msg *m
 		// The DL endpoint stays in use, so no DL endpoint information is needed in the response.
 		raw, err := ie.MarshalBinary(&ie.PDUSessionResourceModifyResponseTransfer{})
 		if err != nil {
-			g.NgapLog.Errorf("Error encoding PDU session resource modify response transfer: %v", err)
-			return
+			return nil, nil, fmt.Errorf("encode response transfer for PDU session %d: %w", id, err)
 		}
 		transfer := aper.OctetString(raw)
 		modified.List = append(modified.List, ie.PDUSessionResourceModifyItemModRes{
@@ -88,19 +93,31 @@ func (d *ngapDispatcher) pduSessionResourceModifyRequestProcessor(g *Gnb, msg *m
 	if len(failed.List) > 0 {
 		response.PDUSessionResourceFailedToModifyListModRes = failed
 	}
-	raw, err := response.MarshalBinary()
-	if err != nil {
-		g.NgapLog.Errorf("Error encoding PDU session resource modify response: %v", err)
-		return
-	}
+	return response, updated, nil
+}
 
-	if updated != nil {
-		//<TS 38.413 V17.14.0>**§8.2.3.2: Update the uplink endpoint for the bearer identified by the DL NG-U UP TNL Information.**
-		g.recordUlEndpoint(&ue.ulEndpoint, updated.GTPTEID.Value, updated.TransportLayerAddress)
+func countModifySessionIDs(items []ie.PDUSessionResourceModifyItemModReq) map[int64]int {
+	counts := make(map[int64]int, len(items))
+	for _, item := range items {
+		if item.PDUSessionID != nil {
+			counts[item.PDUSessionID.Value]++
+		}
 	}
-	if _, err := g.n2Conn.Write(raw); err != nil {
-		g.NgapLog.Errorf("Error sending PDU session resource modify response: %v", err)
+	return counts
+}
+
+func prepareModifySession(item ie.PDUSessionResourceModifyItemModReq, count int, ue *RanUe, ranN3IP string) (*ie.GTPTunnel, *ie.Cause) {
+	if count > 1 {
+		return nil, &ie.Cause{Choice: &ie.CauseRadioNetwork{Value: ie.CauseRadioNetworkPresentMultiplePDUSessionIDInstances}}
 	}
+	tunnel, cause := n3TunnelToModify(item, ue, ranN3IP)
+	if cause != nil {
+		return nil, cause
+	}
+	if item.NASPDU != nil && !forwardModifyNAS(ue, item.NASPDU.Value) {
+		return nil, &ie.Cause{Choice: &ie.CauseRadioNetwork{Value: ie.CauseRadioNetworkPresentFailureInRadioInterfaceProcedure}}
+	}
+	return tunnel, nil
 }
 
 func forwardModifyNAS(ue *RanUe, nasPDU []byte) bool {
