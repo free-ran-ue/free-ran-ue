@@ -58,6 +58,9 @@ func (d *ngapDispatcher) dispatch(g *Gnb, ngapRaw []byte) {
 	case *message.UEContextReleaseCommand:
 		g.NgapLog.Debugln("Processing NGAP UE Context Release")
 		d.ueContextReleaseProcessor(g, msg)
+	case *message.PDUSessionResourceModifyRequest:
+		g.NgapLog.Debugln("Processing NGAP PDU Session Resource Modify Request")
+		d.pduSessionResourceModifyRequestProcessor(g, msg)
 	case *message.PDUSessionResourceModifyConfirm:
 		g.NgapLog.Debugln("Processing NGAP PDU Session Resource Modify Indication")
 		d.pduSessionResourceModifyIndicationProcessor(g, msg, ngapRaw)
