@@ -35,7 +35,7 @@ func (d *ngapDispatcher) pduSessionResourceModifyRequestProcessor(g *Gnb, msg *m
 	}
 
 	if updated != nil {
-		//<TS 38.413 V17.14.0>**§8.2.3.2: Update the uplink endpoint for the bearer identified by the DL NG-U UP TNL Information.**
+		// TS 38.413 8.2.3.2: Update the uplink endpoint for the bearer identified by the DL NG-U UP TNL Information.
 		g.recordUlEndpoint(&ue.ulEndpoint, updated.GTPTEID.Value, updated.TransportLayerAddress)
 	}
 	if _, err := g.n2Conn.Write(raw); err != nil {
