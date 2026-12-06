@@ -79,17 +79,23 @@ func (t *TeidGenerator) deFormatFromString(teid string) (int64, error) {
 }
 
 // get packet with GTP header from gtpChannel and forward to N3 connection
-func forwardGtpPacketToN3Conn(ctx context.Context, n3Conn *net.UDPConn, gtpChannel chan []byte, gnbLogger *logger.GnbLogger) {
+func forwardGtpPacketToN3Conn(ctx context.Context, n3Conn *net.UDPConn, gtpChannel chan gtpUplinkPacket, gnbLogger *logger.GnbLogger) {
 	for {
 		select {
 		case <-ctx.Done():
 			gnbLogger.GtpLog.Debugln("Forward GTP packet to N3 connection stopped")
 			return
-		case packet := <-gtpChannel:
-			n, err := n3Conn.Write(packet)
-			if err != nil {
-				gnbLogger.GtpLog.Errorf("Error writing GTP packet to N3 connection: %v", err)
+		case packet, ok := <-gtpChannel:
+			if !ok {
 				return
+			}
+			n, err := n3Conn.WriteToUDP(packet.data, packet.dest)
+			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				gnbLogger.GtpLog.Warnf("Error sending GTP packet to %s: %v", packet.dest, err)
+				continue
 			}
 			gnbLogger.GtpLog.Tracef("Forwarded %d bytes of GTP packet to N3 connection", n)
 			gnbLogger.GtpLog.Debugln("Forwarded GTP packet to N3 connection")
@@ -98,17 +104,19 @@ func forwardGtpPacketToN3Conn(ctx context.Context, n3Conn *net.UDPConn, gtpChann
 }
 
 // receive GTP packet from N3 connection and forward to UE according to the GTP header's TEID
-func receiveGtpPacketFromN3Conn(ctx context.Context, n3Conn *net.UDPConn, ranDataPlaneServer *net.UDPConn, gnbLogger *logger.GnbLogger, dlTeidToUe *sync.Map) {
+func receiveGtpPacketFromN3Conn(ctx context.Context, n3Conn *net.UDPConn, ranDataPlaneServer *net.UDPConn, gnbLogger *logger.GnbLogger, dlTeidToUe *sync.Map, sources *n3SourceFilter) {
 	buffer := make([]byte, 4096)
 	for {
-		n, err := n3Conn.Read(buffer)
+		n, source, err := n3Conn.ReadFromUDP(buffer)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			// e.g. an ICMP port-unreachable surfaced on the connected
-			// socket; there is no packet to process.
 			gnbLogger.GtpLog.Warnf("Error reading GTP packet from N3 connection: %v", err)
+			continue
+		}
+		if !sources.Allow(source.IP) {
+			sources.reportDrop(source.IP, gnbLogger)
 			continue
 		}
 		if n < 8 {
@@ -125,7 +133,7 @@ func receiveGtpPacketFromN3Conn(ctx context.Context, n3Conn *net.UDPConn, ranDat
 }
 
 // format GTP packet and write to gtpChannel
-func formatGtpPacketAndWriteToGtpChannel(teid []byte, packet []byte, gtpChannel chan []byte, gnbLogger *logger.GnbLogger) {
+func formatGtpPacketAndWriteToGtpChannel(teid []byte, dest *net.UDPAddr, packet []byte, gtpChannel chan gtpUplinkPacket, gnbLogger *logger.GnbLogger) {
 	gtpHeader := make([]byte, 12)
 
 	gtpHeader[0] = 0x32
@@ -137,7 +145,7 @@ func formatGtpPacketAndWriteToGtpChannel(teid []byte, packet []byte, gtpChannel 
 	gtpPacket := append(gtpHeader, packet...)
 	gnbLogger.GtpLog.Tracef("Formatted GTP packet: %+v", gtpPacket)
 
-	gtpChannel <- gtpPacket
+	gtpChannel <- gtpUplinkPacket{dest: dest, data: gtpPacket}
 	gnbLogger.GtpLog.Tracef("Wrote %d bytes of GTP packet to gtpChannel", len(gtpPacket))
 	gnbLogger.GtpLog.Debugln("Wrote GTP packet to gtpChannel")
 }

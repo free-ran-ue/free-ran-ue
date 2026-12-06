@@ -10,14 +10,16 @@ import (
 	"github.com/free5gc/ngap/message"
 )
 
-// ngapConvertIPAddressToNgap builds an aper.BitString TransportLayerAddress
-// value from an IPv4 address, per 3GPP TS 38.414.
-func ngapConvertIPAddressToNgap(ipv4Addr string) aper.BitString {
-	ipv4NetIP := net.ParseIP(ipv4Addr).To4()
-	return aper.BitString{
-		Bytes:     []byte{ipv4NetIP[0], ipv4NetIP[1], ipv4NetIP[2], ipv4NetIP[3]},
-		BitLength: 32,
+// ngapConvertIPAddressToNgap encodes a transport address per TS 38.414.
+func ngapConvertIPAddressToNgap(address string) aper.BitString {
+	ip := net.ParseIP(address)
+	if ipv4 := ip.To4(); ipv4 != nil {
+		return aper.BitString{Bytes: ipv4, BitLength: 32}
 	}
+	if ipv6 := ip.To16(); ipv6 != nil {
+		return aper.BitString{Bytes: ipv6, BitLength: 128}
+	}
+	return aper.BitString{}
 }
 
 func buildNRCellIdentityFromGnbID(gnbId []byte) aper.BitString {
@@ -339,14 +341,14 @@ func getPDUSessionResourceModifyIndication(amfUeNgapId, ranUeNgapId int64, pduSe
 	return buildPDUSessionResourceModifyIndication(amfUeNgapId, ranUeNgapId, pduSessionId, pduSessionResourceModifyIndicationTransferMessage).MarshalBinary()
 }
 
-func buildGtpTunnel(teid []byte, ipv4 string) *ie.UPTransportLayerInformation {
+func buildGtpTunnel(teid []byte, address string) *ie.UPTransportLayerInformation {
 	return &ie.UPTransportLayerInformation{
 		Choice: &ie.GTPTunnel{
 			GTPTEID: &ie.GTPTEID{
 				Value: aper.OctetString(teid),
 			},
 			TransportLayerAddress: &ie.TransportLayerAddress{
-				Value: ngapConvertIPAddressToNgap(ipv4),
+				Value: ngapConvertIPAddressToNgap(address),
 			},
 		},
 	}

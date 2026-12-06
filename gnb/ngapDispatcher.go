@@ -1,7 +1,6 @@
 package gnb
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -215,7 +214,7 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 				continue
 			}
 			if gtpTunnel, ok := item.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-				ranUe.SetUlTeid(gtpTunnel.GTPTEID.Value)
+				g.recordUlEndpoint(&ranUe.ulEndpoint, gtpTunnel.GTPTEID.Value, gtpTunnel.TransportLayerAddress)
 			}
 		}
 	}
@@ -405,15 +404,14 @@ func (d *ngapDispatcher) pathSwitchRequestAcknowledgeProcessor(g *Gnb, msg *mess
 		return
 	}
 
-	ulTeid, err := ulTeidFromPathSwitchRequestAcknowledge(msg, constant.PDU_SESSION_ID)
+	tunnel, err := ulTunnelFromPathSwitchRequestAcknowledge(msg, constant.PDU_SESSION_ID)
 	if err != nil {
 		g.NgapLog.Errorf("Error path switch request acknowledge: %v", err)
 		signalPathSwitchResult(ranUe, err)
 		return
 	}
-	if ulTeid != nil {
-		ranUe.SetUlTeid(ulTeid)
-		g.NgapLog.Debugf("UE %s UL TEID updated to %s by path switch", ranUe.GetMobileIdentityIMSI(), hex.EncodeToString(ulTeid))
+	if tunnel != nil {
+		g.recordUlEndpoint(&ranUe.ulEndpoint, tunnel.GTPTEID.Value, tunnel.TransportLayerAddress)
 	}
 
 	g.NgapLog.Infof("UE %s path switch acknowledged by AMF", ranUe.GetMobileIdentityIMSI())

@@ -300,7 +300,7 @@ func xnPduSessionResourceSetupProcessor(g *Gnb, conn net.Conn, imsi string, msg 
 				continue
 			}
 			if gtpTunnel, ok := nguUpTnlInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-				xnUe.SetUlTeid(gtpTunnel.GTPTEID.Value)
+				g.recordUlEndpoint(&xnUe.ulEndpoint, gtpTunnel.GTPTEID.Value, gtpTunnel.TransportLayerAddress)
 			}
 		}
 	}
@@ -450,7 +450,7 @@ func xnPduSessionResourceModifyConfirmProcessor(g *Gnb, conn net.Conn, imsi stri
 
 	if pduSessionResourceModifyConfirmTransfer.ULNGUUPTNLInformation != nil {
 		if gtpTunnel, ok := pduSessionResourceModifyConfirmTransfer.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-			xnUe.SetUlTeid(gtpTunnel.GTPTEID.Value)
+			g.recordUlEndpoint(&xnUe.ulEndpoint, gtpTunnel.GTPTEID.Value, gtpTunnel.TransportLayerAddress)
 		}
 	}
 
