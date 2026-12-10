@@ -10,7 +10,7 @@ import (
 	"github.com/free5gc/ngap/message"
 )
 
-// ngapConvertIPAddressToNgap encodes a transport address per TS 38.414.
+// 3GPP TS 38.414 §5.3.
 func ngapConvertIPAddressToNgap(address string) aper.BitString {
 	ip := net.ParseIP(address)
 	if ipv4 := ip.To4(); ipv4 != nil {

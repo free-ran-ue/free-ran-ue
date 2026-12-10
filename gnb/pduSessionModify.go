@@ -35,7 +35,7 @@ func (d *ngapDispatcher) pduSessionResourceModifyRequestProcessor(g *Gnb, msg *m
 	}
 
 	if updated != nil {
-		// TS 38.413 8.2.3.2: Update the uplink endpoint for the bearer identified by the DL NG-U UP TNL Information.
+		// 3GPP TS 38.413 §8.2.3.2.
 		g.recordUlEndpoint(&ue.ulEndpoint, updated.GTPTEID.Value, updated.TransportLayerAddress)
 	}
 	if _, err := g.n2Conn.Write(raw); err != nil {
@@ -74,7 +74,6 @@ func buildModifyResponse(msg *message.PDUSessionResourceModifyRequest, ue *RanUe
 			continue
 		}
 
-		// The DL endpoint stays in use, so no DL endpoint information is needed in the response.
 		raw, err := ie.MarshalBinary(&ie.PDUSessionResourceModifyResponseTransfer{})
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode response transfer for PDU session %d: %w", id, err)
@@ -139,8 +138,6 @@ func n3TunnelToModify(item ie.PDUSessionResourceModifyItemModReq, ue *RanUe, ran
 		return nil, &ie.Cause{Choice: &ie.CauseProtocol{Value: ie.CauseProtocolPresentTransferSyntaxError}}
 	}
 
-	// This simulator models one bearer and supports relocating its uplink endpoint.
-	// Requests for other resource changes cannot be acknowledged as successful.
 	unsupported := &ie.Cause{Choice: &ie.CauseRadioNetwork{Value: ie.CauseRadioNetworkPresentUnspecified}}
 	var pair *ie.ULNGUUPTNLModifyItem
 	for _, field := range transfer.ProtocolIEs.List {

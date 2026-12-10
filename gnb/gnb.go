@@ -66,13 +66,10 @@ type Gnb struct {
 	ranControlPlanePort int
 	ranDataPlanePort    int
 
-	n2Conn *sctp.SCTPConn
-	n3Conn *net.UDPConn
-	// upfFallbackAddr is the configured upfN3Ip:upfN3Port used by a UE that
-	// has no UL NG-U UP TNL address.
+	n2Conn          *sctp.SCTPConn
+	n3Conn          *net.UDPConn
 	upfFallbackAddr *net.UDPAddr
-	// n3Sources are the UPF addresses downlink GTP-U is accepted from.
-	n3Sources n3SourceFilter
+	n3Sources       n3SourceFilter
 
 	gnbId   []byte
 	gnbName string
@@ -437,9 +434,6 @@ func (g *Gnb) connectToUpf() error {
 		return fmt.Errorf("error resolving RAN N3 IP address: %v", err)
 	}
 
-	// The N3 socket is not bound to a peer: each PDU session sends uplink to
-	// the UPF endpoint of its own UL NG-U UP TNL Information (TS 38.413
-	// 8.2.1.2), while downlink may arrive from multiple UPFs.
 	conn, err := net.ListenUDP("udp", ranAddr)
 	if err != nil {
 		return fmt.Errorf("error listening on N3: %v", err)
