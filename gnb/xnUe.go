@@ -5,9 +5,9 @@ import (
 )
 
 type XnUe struct {
-	ulEndpoint
 	imsi string
 
+	ulEndpoint
 	dlTeid []byte
 
 	dataPlaneAddress *net.UDPAddr
