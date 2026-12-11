@@ -5,6 +5,7 @@ import (
 
 	"github.com/free-ran-ue/util"
 	"github.com/free5gc/nas/ie"
+	"github.com/free5gc/nas/message"
 	"github.com/free5gc/openapi/models"
 	"github.com/go-playground/assert"
 )
@@ -136,11 +137,19 @@ func TestBuildNasRegistrationCompleteMessage(t *testing.T) {
 var testBuildPduSessionEstablishmentRequestCases = []struct {
 	name          string
 	pduSessionId  uint8
+	pti           uint8
 	expectedError error
 }{
 	{
 		name:          "testBuildPduSessionEstablishmentRequest",
 		pduSessionId:  4,
+		pti:           0x01,
+		expectedError: nil,
+	},
+	{
+		name:          "testBuildPduSessionEstablishmentRequestMaxUePti",
+		pduSessionId:  4,
+		pti:           0x7f,
 		expectedError: nil,
 	},
 }
@@ -148,8 +157,54 @@ var testBuildPduSessionEstablishmentRequestCases = []struct {
 func TestBuildPduSessionEstablishmentRequest(t *testing.T) {
 	for _, testCase := range testBuildPduSessionEstablishmentRequestCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			_, err := buildPduSessionEstablishmentRequest(testCase.pduSessionId)
+			encoded, err := buildPduSessionEstablishmentRequest(testCase.pduSessionId, testCase.pti)
 			assert.Equal(t, testCase.expectedError, err)
+
+			gsmMessage, err := message.ParseGSM(encoded)
+			assert.Equal(t, nil, err)
+			assert.Equal(t, testCase.pduSessionId, gsmMessage.PDUSessionID())
+			assert.Equal(t, testCase.pti, gsmMessage.ProcedureTransactionID())
+		})
+	}
+}
+
+var testCheckGsmPtiCases = []struct {
+	name        string
+	gsmMessage  message.GSMMessage
+	expectedPti uint8
+	expectError bool
+}{
+	{
+		name:        "acceptPtiMatch",
+		gsmMessage:  &message.PDUSessEstAccept{PDUSessId: 4, PTI: 0x01},
+		expectedPti: 0x01,
+		expectError: false,
+	},
+	{
+		name:        "acceptPtiMismatch",
+		gsmMessage:  &message.PDUSessEstAccept{PDUSessId: 4, PTI: 0x02},
+		expectedPti: 0x01,
+		expectError: true,
+	},
+	{
+		name:        "acceptNoPtiAssigned",
+		gsmMessage:  &message.PDUSessEstAccept{PDUSessId: 4, PTI: 0x00},
+		expectedPti: 0x01,
+		expectError: true,
+	},
+	{
+		name:        "rejectPtiMatch",
+		gsmMessage:  &message.PDUSessEstRej{PDUSessId: 4, PTI: 0x05},
+		expectedPti: 0x05,
+		expectError: false,
+	},
+}
+
+func TestCheckGsmPti(t *testing.T) {
+	for _, testCase := range testCheckGsmPtiCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := checkGsmPti(testCase.gsmMessage, testCase.expectedPti)
+			assert.Equal(t, testCase.expectError, err != nil)
 		})
 	}
 }

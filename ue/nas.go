@@ -176,10 +176,10 @@ func getNasRegistrationCompleteMessage() *message.RegComplete {
 // buildPduSessionEstablishmentRequest returns the plain-encoded bytes of a
 // PDUSessEstReq. It is never sent standalone; it is always embedded as the
 // payload container of an UL NAS Transport message.
-func buildPduSessionEstablishmentRequest(pduSessionId uint8) ([]byte, error) {
+func buildPduSessionEstablishmentRequest(pduSessionId, pti uint8) ([]byte, error) {
 	pduSessionEstablishmentRequest := &message.PDUSessEstReq{
 		PDUSessId: pduSessionId,
-		PTI:       0x01,
+		PTI:       pti,
 		IntegrityProtectionMaxDataRate: &ie.IntegrityProtectionMaxDataRate{
 			Uplink:   0xff,
 			Downlink: 0xff,
@@ -201,8 +201,8 @@ func buildPduSessionEstablishmentRequest(pduSessionId uint8) ([]byte, error) {
 	return pduSessionEstablishmentRequest.MarshalBinary()
 }
 
-func getPduSessionEstablishmentRequest(pduSessionId uint8) ([]byte, error) {
-	return buildPduSessionEstablishmentRequest(pduSessionId)
+func getPduSessionEstablishmentRequest(pduSessionId, pti uint8) ([]byte, error) {
+	return buildPduSessionEstablishmentRequest(pduSessionId, pti)
 }
 
 func buildUlNasTransportMessage(nasMessageContainer []byte, pduSessionId uint8, requestType ie.ConstReqType, dnn string, sNssai *models.Snssai) *message.ULNASTransport {
@@ -265,4 +265,13 @@ func getNasPduFromNasPduSessionEstablishmentAccept(dlNasTransport *message.DLNAS
 	}
 
 	return message.ParseGSM(dlNasTransport.PayloadCntr.Contents)
+}
+
+// checkGsmPti verifies that a 5GSM message answering a UE-requested procedure
+// carries the PTI the UE allocated for that procedure (TS 24.501 7.3.1).
+func checkGsmPti(gsmMessage message.GSMMessage, expectedPti uint8) error {
+	if pti := gsmMessage.ProcedureTransactionID(); pti != expectedPti {
+		return fmt.Errorf("pti mismatch: got %d, want %d", pti, expectedPti)
+	}
+	return nil
 }

@@ -21,6 +21,10 @@ const (
 // for UE
 const (
 	PDU_SESSION_ID = 4
+
+	// UE-allocated PTI range for 5GSM procedures (TS 24.007 11.2.3.1a)
+	PTI_UE_MIN uint8 = 0x01
+	PTI_UE_MAX uint8 = 0x7f
 )
 
 // between RAN and UE
