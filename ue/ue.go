@@ -3,11 +3,13 @@ package ue
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +57,8 @@ type dcRanDataPlane struct {
 	port int
 }
 
+// nrdc is the NR-DC state of the UE. It is driven by the master gNB: the tunnel update message turns it on with the
+// secondary gNB's RAN data plane address, and turns it off without one.
 type nrdc struct {
 	enable bool
 	dcRanDataPlane
@@ -74,6 +78,7 @@ type Ue struct {
 	ranControlPlaneConn net.Conn
 	ranDataPlaneConn    net.Conn
 	dcRanDataPlaneConn  net.Conn
+	ranConnMtx          sync.RWMutex
 
 	mcc  string
 	mnc  string
@@ -87,6 +92,8 @@ type Ue struct {
 	pduSession
 
 	nrdc
+
+	connectedNas
 
 	ueTunnelDeviceName string
 	ignoreSetupTunnel  bool
@@ -183,11 +190,6 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 		},
 
 		nrdc: nrdc{
-			enable: config.Ue.Nrdc.Enable,
-			dcRanDataPlane: dcRanDataPlane{
-				ip:   config.Ue.Nrdc.DcRanDataPlane.Ip,
-				port: config.Ue.Nrdc.DcRanDataPlane.Port,
-			},
 			dcLocalDataPlaneIp: config.Ue.Nrdc.DcLocalDataPlaneIp,
 			specifiedFlow:      make([]string, 0),
 			rwLock:             sync.RWMutex{},
@@ -266,7 +268,7 @@ func (u *Ue) Stop() {
 		u.UeLog.Errorf("Error cleaning up tunnel device: %v", err)
 	}
 
-	if err := u.ranDataPlaneConn.Close(); err != nil {
+	if err := u.getRanDataPlaneConn().Close(); err != nil {
 		u.UeLog.Errorf("Error closing RAN connection: %v", err)
 	}
 
@@ -276,7 +278,7 @@ func (u *Ue) Stop() {
 		}
 	}
 
-	if err := u.ranControlPlaneConn.Close(); err != nil {
+	if err := u.getRanControlPlaneConn().Close(); err != nil {
 		u.UeLog.Errorf("Error closing RAN connection: %v", err)
 	}
 
@@ -319,21 +321,6 @@ func (u *Ue) connectToRanDataPlane() error {
 	}
 	u.RanLog.Debugln("Sent initial packet to RAN data plane UDP server")
 
-	if u.isNrdcEnabled() {
-		conn, err := util.UdpDialWithOptionalLocalAddress(u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port, u.nrdc.dcLocalDataPlaneIp)
-		if err != nil {
-			return err
-		}
-		u.dcRanDataPlaneConn = conn
-		u.RanLog.Debugln("Dial UDP to DC RAN data plane success")
-
-		_, err = u.dcRanDataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi))
-		if err != nil {
-			return fmt.Errorf("error send initial packet: %+v", err)
-		}
-		u.RanLog.Debugln("Sent initial packet to DC RAN data plane UDP server")
-	}
-
 	u.RanLog.Infof("Connected to RAN data plane: %s:%d", u.ranDataPlaneIp, u.ranDataPlanePort)
 	return nil
 }
@@ -369,6 +356,8 @@ func (u *Ue) processUeRegistration() error {
 	if err != nil {
 		return err
 	}
+
+	u.setNgKsi(authenticationRequest.Ngksi)
 
 	// calculate for RES* and send nas authentication response
 	rand, autn := authenticationRequest.AuthParamRAND5GAuthChlg.Rand, authenticationRequest.AuthParamAUTN5GAuthChlg.Autn
@@ -452,9 +441,11 @@ func (u *Ue) processUeRegistration() error {
 	u.NasLog.Debugln("Send NAS Security Mode Complete Message to RAN")
 
 	// receive nas registration accept
-	if _, err := readAndDecodeNas[*message.RegAccept](u, "NAS Registration Accept"); err != nil {
+	registrationAccept, err := readAndDecodeNas[*message.RegAccept](u, "NAS Registration Accept")
+	if err != nil {
 		return err
 	}
+	u.updateRegistration(registrationAccept.GUTI5G, registrationAccept.TAIList)
 
 	// send nas registration complete message to RAN
 	nasRegistrationCompleteMessage := getNasRegistrationCompleteMessage()
@@ -474,9 +465,11 @@ func (u *Ue) processUeRegistration() error {
 	u.NasLog.Debugln("Send NAS Registration Complete Message to RAN")
 
 	// receive nas configuration update command
-	if _, err := readAndDecodeNas[*message.CfgUpdateCmd](u, "NAS Configuration Update Command"); err != nil {
+	configurationUpdateCommand, err := readAndDecodeNas[*message.CfgUpdateCmd](u, "NAS Configuration Update Command")
+	if err != nil {
 		return err
 	}
+	u.updateRegistration(configurationUpdateCommand.GUTI5G, configurationUpdateCommand.TAIList)
 
 	u.RanLog.Infoln("UE Registration finished")
 	return nil
@@ -553,7 +546,7 @@ func (u *Ue) processUeDeregistration() error {
 	}
 	u.NasLog.Tracef("Encoded UE deregistration request: %+v", encodedDeregistrationRequest)
 
-	n, err := u.ranControlPlaneConn.Write(encodedDeregistrationRequest)
+	n, err := u.getRanControlPlaneConn().Write(encodedDeregistrationRequest)
 	if err != nil {
 		return fmt.Errorf("error send ue deregistration request: %+v", err)
 	}
@@ -634,7 +627,7 @@ func (u *Ue) waitForRanMessage(ctx context.Context, wg *sync.WaitGroup) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			if err := u.ranControlPlaneConn.SetReadDeadline(time.Now()); err != nil {
+			if err := u.getRanControlPlaneConn().SetReadDeadline(time.Now()); err != nil {
 				u.RanLog.Errorf("Error set read deadline: %+v", err)
 			}
 		case <-stopWatch:
@@ -643,24 +636,38 @@ func (u *Ue) waitForRanMessage(ctx context.Context, wg *sync.WaitGroup) {
 
 	buffer := make([]byte, 1024)
 	for {
-		n, err := u.ranControlPlaneConn.Read(buffer)
+		conn := u.getRanControlPlaneConn()
+		n, err := conn.Read(buffer)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+			if ctx.Err() != nil {
+				break
+			}
+			if conn != u.getRanControlPlaneConn() {
+				continue
+			}
+			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				break
 			}
 			u.RanLog.Warnf("Error read from ran control plane: %+v", err)
 			continue
 		}
 
-		switch string(buffer[:n]) {
-		case constant.UE_TUNNEL_UPDATE:
-			go u.updateDataPlane()
+		ranMessage := string(buffer[:n])
+		switch {
+		case strings.HasPrefix(ranMessage, constant.UE_TUNNEL_UPDATE):
+			go u.updateDataPlane(strings.TrimSpace(strings.TrimPrefix(ranMessage, constant.UE_TUNNEL_UPDATE)))
+		case strings.HasPrefix(ranMessage, constant.UE_HANDOVER_COMMAND):
+			if err := u.handleHandoverCommand(strings.TrimSpace(strings.TrimPrefix(ranMessage, constant.UE_HANDOVER_COMMAND))); err != nil {
+				u.RanLog.Errorf("Error handle handover command: %+v", err)
+			}
+		case isNasMessage(buffer[:n]):
+			u.handleDownlinkNas(append([]byte(nil), buffer[:n]...))
 		default:
 			u.RanLog.Warnf("Received unknown message from RAN: %+v", buffer[:n])
 		}
 	}
 
-	if err := u.ranControlPlaneConn.SetReadDeadline(time.Time{}); err != nil {
+	if err := u.getRanControlPlaneConn().SetReadDeadline(time.Time{}); err != nil {
 		u.RanLog.Errorf("Error set read deadline: %+v", err)
 	}
 	u.RanLog.Infoln("Stop waiting for RAN message")
@@ -706,49 +713,30 @@ func (u *Ue) setupTunnelDevice() error {
 
 	// go routing for read data from RAN
 	u.readFromRan = make(chan []byte, 2)
-	go func() {
-		buffer := make([]byte, 4096)
-		for {
-			n, err := u.ranDataPlaneConn.Read(buffer)
-			if err != nil {
-				if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-					u.TunLog.Debugln("RAN data plane connection closed")
-					return
-				}
-				u.RanLog.Errorf("Error read from ran data plane: %+v", err)
-				return
-			}
-
-			tmp := make([]byte, n)
-			copy(tmp, buffer[:n])
-			u.readFromRan <- tmp
-		}
-	}()
+	go u.readFromRanDataPlane(u.getRanDataPlaneConn())
 	u.TunLog.Debugln("Read from RAN started")
-
-	if u.isNrdcEnabled() {
-		go func() {
-			buffer := make([]byte, 4096)
-			for {
-				n, err := u.dcRanDataPlaneConn.Read(buffer)
-				if err != nil {
-					if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-						u.TunLog.Debugln("DC RAN data plane connection closed")
-						return
-					}
-					u.RanLog.Errorf("Error read from dc ran data plane: %+v", err)
-				}
-
-				tmp := make([]byte, n)
-				copy(tmp, buffer[:n])
-				u.readFromRan <- tmp
-			}
-		}()
-		u.TunLog.Debugln("Read from DC RAN data plane started")
-	}
 
 	u.TunLog.Infof("UE tunnel device setup as %s", u.ueTunnelDeviceName)
 	return nil
+}
+
+func (u *Ue) readFromRanDataPlane(conn net.Conn) {
+	buffer := make([]byte, 4096)
+	for {
+		n, err := conn.Read(buffer)
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+				u.TunLog.Debugln("RAN data plane connection closed")
+				return
+			}
+			u.RanLog.Errorf("Error read from ran data plane: %+v", err)
+			return
+		}
+
+		tmp := make([]byte, n)
+		copy(tmp, buffer[:n])
+		u.readFromRan <- tmp
+	}
 }
 
 func (u *Ue) cleanUpTunnelDevice() error {
@@ -781,9 +769,10 @@ func (u *Ue) handleDataPlane(ctx context.Context, wg *sync.WaitGroup) {
 			goto HANDLE_DATA_PLANE_FINISH
 		case buffer := <-u.readFromTun:
 			if !u.isNrdcEnabled() {
-				n, err := u.ranDataPlaneConn.Write(buffer)
+				conn := u.getRanDataPlaneConn()
+				n, err := conn.Write(buffer)
 				if err != nil {
-					if errors.Is(err, net.ErrClosed) {
+					if errors.Is(err, net.ErrClosed) && conn == u.getRanDataPlaneConn() {
 						goto HANDLE_DATA_PLANE_FINISH
 					}
 					u.RanLog.Warnf("Error sent to ran data plane: %+v", err)
@@ -800,7 +789,7 @@ func (u *Ue) handleDataPlane(ctx context.Context, wg *sync.WaitGroup) {
 					}
 					u.RanLog.Tracef("Sent %d bytes of data to DC RAN: %+v", n, buffer[:n])
 				} else {
-					n, err := u.ranDataPlaneConn.Write(buffer)
+					n, err := u.getRanDataPlaneConn().Write(buffer)
 					if err != nil {
 						if errors.Is(err, net.ErrClosed) {
 							goto HANDLE_DATA_PLANE_FINISH
@@ -823,59 +812,81 @@ HANDLE_DATA_PLANE_FINISH:
 	wg.Done()
 }
 
-func (u *Ue) updateDataPlane() {
+// updateDataPlane handles the tunnel update message from the master gNB. A payload with the secondary gNB's RAN data
+// plane address turns NR-DC on, an empty payload turns it off.
+func (u *Ue) updateDataPlane(payload string) {
 	u.TunLog.Infoln("Updating data plane")
 
 	u.rwLock.Lock()
 	defer u.rwLock.Unlock()
 
-	if !u.nrdc.enable {
-		conn, err := util.UdpDialWithOptionalLocalAddress(u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port, u.nrdc.dcLocalDataPlaneIp)
-		if err != nil {
-			u.TunLog.Errorf("Error connect to dc ran data plane: %+v", err)
+	if payload == "" {
+		if !u.nrdc.enable {
+			u.TunLog.Warnln("NRDC is already off, ignore tunnel update")
 			return
 		}
-		u.dcRanDataPlaneConn = conn
-
-		_, err = u.dcRanDataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi))
-		if err != nil {
-			u.TunLog.Errorf("Error send initial packet: %+v", err)
-			return
-		}
-		u.RanLog.Debugln("Sent initial packet to DC RAN data plane UDP server")
-
-		go func() {
-			buffer := make([]byte, 4096)
-			for {
-				n, err := u.dcRanDataPlaneConn.Read(buffer)
-				if err != nil {
-					if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-						u.TunLog.Debugln("DC RAN data plane connection closed")
-						return
-					}
-					u.RanLog.Errorf("Error read from dc ran data plane: %+v", err)
-				}
-
-				tmp := make([]byte, n)
-				copy(tmp, buffer[:n])
-				u.readFromRan <- tmp
-			}
-		}()
-		u.TunLog.Debugln("Read from DC RAN data plane started")
-
-		u.nrdc.enable = true
-		u.TunLog.Infoln("Data plane is updated to NRDC mode")
-	} else {
 		if err := u.dcRanDataPlaneConn.Close(); err != nil {
 			u.UeLog.Errorf("Error closing DC RAN connection: %v", err)
 		}
 
 		u.nrdc.enable = false
 		u.TunLog.Infoln("Data plane is updated to non-NRDC mode")
+		return
 	}
+
+	if u.nrdc.enable {
+		u.TunLog.Warnln("NRDC is already on, ignore tunnel update")
+		return
+	}
+
+	var tunnelUpdate model.TunnelUpdate
+	if err := json.Unmarshal([]byte(payload), &tunnelUpdate); err != nil {
+		u.TunLog.Errorf("Error unmarshal tunnel update: %+v", err)
+		return
+	}
+	if tunnelUpdate.DcRanDataPlaneIp == "" || tunnelUpdate.DcRanDataPlanePort == 0 {
+		u.TunLog.Errorf("Incomplete tunnel update: %+v", tunnelUpdate)
+		return
+	}
+	u.nrdc.dcRanDataPlane = dcRanDataPlane{ip: tunnelUpdate.DcRanDataPlaneIp, port: tunnelUpdate.DcRanDataPlanePort}
+	u.TunLog.Debugf("DC RAN data plane: %s:%d", u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port)
+
+	conn, err := util.UdpDialWithOptionalLocalAddress(u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port, u.nrdc.dcLocalDataPlaneIp)
+	if err != nil {
+		u.TunLog.Errorf("Error connect to dc ran data plane: %+v", err)
+		return
+	}
+	u.dcRanDataPlaneConn = conn
+
+	_, err = u.dcRanDataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi))
+	if err != nil {
+		u.TunLog.Errorf("Error send initial packet: %+v", err)
+		return
+	}
+	u.RanLog.Debugln("Sent initial packet to DC RAN data plane UDP server")
+
+	if !u.ignoreSetupTunnel {
+		go u.readFromRanDataPlane(conn)
+		u.TunLog.Debugln("Read from DC RAN data plane started")
+	}
+
+	u.nrdc.enable = true
+	u.TunLog.Infof("Data plane is updated to NRDC mode with DC RAN data plane %s:%d", u.nrdc.dcRanDataPlane.ip, u.nrdc.dcRanDataPlane.port)
 }
 
 func (u *Ue) GetRanDataPlaneConn() net.Conn {
+	return u.getRanDataPlaneConn()
+}
+
+func (u *Ue) getRanControlPlaneConn() net.Conn {
+	u.ranConnMtx.RLock()
+	defer u.ranConnMtx.RUnlock()
+	return u.ranControlPlaneConn
+}
+
+func (u *Ue) getRanDataPlaneConn() net.Conn {
+	u.ranConnMtx.RLock()
+	defer u.ranConnMtx.RUnlock()
 	return u.ranDataPlaneConn
 }
 
@@ -897,4 +908,75 @@ func (u *Ue) isNrdcEnabled() bool {
 	defer u.rwLock.RUnlock()
 
 	return u.nrdc.enable
+}
+
+func (u *Ue) handleHandoverCommand(payload string) error {
+	u.RanLog.Infoln("Received handover command")
+
+	if u.isNrdcEnabled() {
+		return fmt.Errorf("handover is only supported for single connection, ignore handover command while NRDC is enabled")
+	}
+
+	var command model.HandoverCommand
+	if err := json.Unmarshal([]byte(payload), &command); err != nil {
+		return fmt.Errorf("error unmarshal handover command: %+v", err)
+	}
+	if command.RanControlPlaneIp == "" || command.RanDataPlaneIp == "" || command.RanControlPlanePort == 0 || command.RanDataPlanePort == 0 {
+		return fmt.Errorf("incomplete handover command: %+v", command)
+	}
+	u.RanLog.Debugf("Handover target control plane %s:%d, data plane %s:%d",
+		command.RanControlPlaneIp, command.RanControlPlanePort, command.RanDataPlaneIp, command.RanDataPlanePort)
+
+	controlPlaneConn, err := util.TcpDialWithOptionalLocalAddress(command.RanControlPlaneIp, command.RanControlPlanePort, "")
+	if err != nil {
+		return fmt.Errorf("error connect to target ran control plane: %+v", err)
+	}
+	if _, err := controlPlaneConn.Write([]byte(constant.UE_HANDOVER_COMPLETE + " " + constant.UE_IMSI_PREFIX + u.supi)); err != nil {
+		_ = controlPlaneConn.Close()
+		return fmt.Errorf("error send handover complete: %+v", err)
+	}
+	u.RanLog.Debugln("Sent handover complete to target RAN control plane")
+
+	dataPlaneConn, err := util.UdpDialWithOptionalLocalAddress(command.RanDataPlaneIp, command.RanDataPlanePort, "")
+	if err != nil {
+		_ = controlPlaneConn.Close()
+		return fmt.Errorf("error connect to target ran data plane: %+v", err)
+	}
+	if _, err := dataPlaneConn.Write([]byte(constant.UE_DATA_PLANE_INITIAL_PACKET + " " + constant.UE_IMSI_PREFIX + u.supi)); err != nil {
+		_ = dataPlaneConn.Close()
+		_ = controlPlaneConn.Close()
+		return fmt.Errorf("error send initial packet to target ran data plane: %+v", err)
+	}
+	u.RanLog.Debugln("Sent initial packet to target RAN data plane")
+
+	u.ranConnMtx.Lock()
+	oldControlPlaneConn, oldDataPlaneConn := u.ranControlPlaneConn, u.ranDataPlaneConn
+	u.ranControlPlaneConn, u.ranDataPlaneConn = controlPlaneConn, dataPlaneConn
+	u.ranControlPlaneIp, u.ranControlPlanePort = command.RanControlPlaneIp, command.RanControlPlanePort
+	u.ranDataPlaneIp, u.ranDataPlanePort = command.RanDataPlaneIp, command.RanDataPlanePort
+	u.ranConnMtx.Unlock()
+
+	if !u.ignoreSetupTunnel {
+		go u.readFromRanDataPlane(dataPlaneConn)
+	}
+
+	if err := oldDataPlaneConn.Close(); err != nil {
+		u.RanLog.Warnf("Error closing source RAN data plane connection: %+v", err)
+	}
+	if err := oldControlPlaneConn.Close(); err != nil {
+		u.RanLog.Warnf("Error closing source RAN control plane connection: %+v", err)
+	}
+
+	u.RanLog.Infof("Handover to RAN %s:%d completed", command.RanControlPlaneIp, command.RanControlPlanePort)
+
+	// TS 23.502 4.9.1.3.3: the UE does a mobility registration update when the target TAI is not in its registration area
+	if command.Tai != nil && !u.inRegistrationArea(*command.Tai) {
+		u.NasLog.Infof("TAI %s%s-%s is not in the registration area", command.Tai.Mcc, command.Tai.Mnc, command.Tai.Tac)
+		go func() {
+			if err := u.processMobilityRegistrationUpdate(); err != nil {
+				u.NasLog.Errorf("Error mobility registration update: %+v", err)
+			}
+		}()
+	}
+	return nil
 }

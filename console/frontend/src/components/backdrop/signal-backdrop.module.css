@@ -1,0 +1,53 @@
+.backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.traces {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--signal);
+  opacity: 0.12;
+}
+
+.arcs {
+  position: absolute;
+  color: var(--signal);
+}
+
+.page .arcs {
+  top: -120px;
+  right: -60px;
+  width: 520px;
+  opacity: 0.08;
+}
+
+.page {
+  background:
+    radial-gradient(900px 500px at 100% 0%, rgba(76, 123, 163, 0.16), transparent 60%),
+    radial-gradient(700px 500px at 0% 100%, rgba(76, 123, 163, 0.08), transparent 60%);
+}
+
+.hero {
+  background:
+    radial-gradient(800px 600px at 50% 30%, rgba(76, 123, 163, 0.22), transparent 65%),
+    var(--bg);
+}
+
+.hero .traces {
+  opacity: 0.18;
+}
+
+.hero .arcs {
+  left: 50%;
+  top: 4%;
+  width: min(720px, 120vw);
+  transform: translateX(-50%);
+  opacity: 0.16;
+}

@@ -213,7 +213,10 @@ paths:
   /api/console/gnb/ue/nrdc:
     post:
       summary: Modify UE NRDC Status
-      description: Modify the NRDC status of a specific UE
+      description: >-
+        Toggle the NRDC status of a UE without an Xn dial target. Use it to turn off NRDC (the master gNB releases
+        the secondary gNB bound to the UE), or to toggle NRDC on a static NRDC gNB, which uses its config Xn peer.
+        To turn on dynamic NRDC, use /api/console/gnb/ue/nrdc/target.
       tags:
         - gNB
       security:
@@ -290,8 +293,306 @@ paths:
                     type: string
                     example: "failed to send request: Post \"http://10.0.1.2:40104/api/gnb/ue/nrdc\": dial tcp 10.0.1.2:40104: connect: connection refused"
 
+  /api/console/gnb/xn:
+    post:
+      summary: Get gNB Xn Listen Address
+      description: Get the Xn listen address of a gNB, used as the Xn dial target of another gNB
+      tags:
+        - gNB
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - ip
+                - port
+              properties:
+                ip:
+                  type: string
+                  description: gNB API IP
+                  example: "10.0.1.4"
+                port:
+                  type: integer
+                  description: gNB API port
+                  example: 40104
+      responses:
+        '200':
+          description: Get gNB Xn listen address successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Get gNB Xn interface successful"
+                  xnInterface:
+                    $ref: '#/components/schemas/GnbXnListen'
+        '400':
+          description: Invalid request format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '401':
+          description: Authentication failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /api/console/gnb/ue/nrdc/target:
+    post:
+      summary: Modify UE NRDC Status with Target gNB
+      description: >-
+        Toggle the NRDC status of a UE with the Xn dial target in the request as the secondary gNB. On deactivation,
+        the target must be the secondary gNB the UE is currently using.
+      tags:
+        - gNB
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/XnTargetRequest'
+      responses:
+        '200':
+          description: NRDC modification successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          description: Invalid request, or the Xn dial target is not dialable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '401':
+          description: Authentication failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '404':
+          description: UE not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '409':
+          description: UE is in handover, or NRDC deactivation targets a gNB other than the current secondary gNB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '500':
+          description: NRDC modification failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /api/console/gnb/ue/handover/target:
+    post:
+      summary: Xn Handover UE to Target gNB
+      description: >-
+        Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request.
+        Get the target gNB's Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
+      tags:
+        - gNB
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/XnTargetRequest'
+      responses:
+        '200':
+          description: Handover successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          description: Invalid request, UE in NRDC, Xn disabled on the source gNB, or the Xn dial target is not dialable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '401':
+          description: Authentication failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '404':
+          description: UE not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '409':
+          description: UE is already in a handover
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '500':
+          description: Handover failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /api/console/gnb/ue/handover/n2:
+    post:
+      summary: N2 Handover UE to Target gNB
+      description: >-
+        Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF.
+        The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB.
+        Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+      tags:
+        - gNB
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/N2HandoverRequest'
+      responses:
+        '200':
+          description: Handover successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          description: Invalid request, invalid target gNB ID or TAC, or UE in NRDC
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '401':
+          description: Authentication failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '404':
+          description: UE not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '409':
+          description: UE is already in a handover
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '500':
+          description: Handover failed, e.g. handover preparation failure from the AMF
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
 components:
   schemas:
+    XnTargetRequest:
+      type: object
+      required:
+        - ip
+        - port
+        - imsi
+        - xnDialIp
+        - xnDialPort
+      properties:
+        ip:
+          type: string
+          description: Source gNB API IP
+          example: "10.0.1.2"
+        port:
+          type: integer
+          description: Source gNB API port
+          example: 40104
+        imsi:
+          type: string
+          example: "imsi-208930000000001"
+        xnDialIp:
+          type: string
+          description: Xn address the source gNB dials, the target gNB's Xn listen IP
+          example: "10.0.1.4"
+        xnDialPort:
+          type: integer
+          description: Xn port the source gNB dials, the target gNB's Xn listen port
+          example: 31415
+
+    N2HandoverRequest:
+      type: object
+      required:
+        - ip
+        - port
+        - imsi
+        - targetGnbId
+        - targetTac
+      properties:
+        ip:
+          type: string
+          description: Source gNB API IP
+          example: "10.0.1.2"
+        port:
+          type: integer
+          description: Source gNB API port
+          example: 40104
+        imsi:
+          type: string
+          example: "imsi-208930000000001"
+        targetGnbId:
+          type: string
+          description: Target gNB ID, 3 or 4 bytes of hex
+          example: "314314"
+        targetTac:
+          type: string
+          description: TAC of the target gNB, 3 bytes of hex
+          example: "000001"
+
+    GnbXnListen:
+      type: object
+      properties:
+        enable:
+          type: boolean
+          example: true
+        listenIp:
+          type: string
+          example: "10.0.1.4"
+        listenPort:
+          type: integer
+          example: 31415
+
+    MessageResponse:
+      type: object
+      properties:
+        message:
+          type: string
+
     Snssai:
       type: object
       properties:
@@ -319,6 +620,27 @@ components:
           type: string
           example: "imsi-208930000000001"
 
+    XnInterface:
+      type: object
+      properties:
+        enable:
+          type: boolean
+          example: true
+        listenIp:
+          type: string
+          example: "10.0.1.2"
+        listenPort:
+          type: integer
+          example: 31415
+        dialIp:
+          type: string
+          description: Config Xn peer, only set on a static NRDC gNB
+          example: "10.0.1.3"
+        dialPort:
+          type: integer
+          description: Config Xn peer, only set on a static NRDC gNB
+          example: 31415
+
     GnbInfo:
       type: object
       properties:
@@ -331,6 +653,9 @@ components:
         plmnId:
           type: string
           example: "20893"
+        tac:
+          type: string
+          example: "000001"
         snssai:
           $ref: '#/components/schemas/Snssai'
         ranUeList:
@@ -341,6 +666,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/XnUe'
+        xnInterface:
+          $ref: '#/components/schemas/XnInterface'
 
     EmptyGnbInfo:
       type: object

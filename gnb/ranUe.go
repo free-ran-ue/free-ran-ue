@@ -8,12 +8,38 @@ import (
 	"sync"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/free-ran-ue/util"
 	"github.com/free5gc/nas/ie"
+	ngapIe "github.com/free5gc/ngap/ie"
 )
 
 func NewRanUeNgapIdGenerator() *util.IdGenerator[int64] {
 	return util.NewIdGenerator(constant.RAN_UE_NGAP_ID_MIN, constant.RAN_UE_NGAP_ID_MAX)
+}
+
+type HandoverState int
+
+const (
+	HandoverStateNone HandoverState = iota
+	HandoverStatePreparing
+	HandoverStateHandedOut
+	HandoverStateIncoming
+)
+
+func (s HandoverState) String() string {
+	switch s {
+	case HandoverStateNone:
+		return "none"
+	case HandoverStatePreparing:
+		return "preparing"
+	case HandoverStateHandedOut:
+		return "handed out"
+	case HandoverStateIncoming:
+		return "incoming"
+	default:
+		return "unknown"
+	}
 }
 
 type RanUe struct {
@@ -34,6 +60,41 @@ type RanUe struct {
 
 	nrdcIndicator    bool
 	nrdcIndicatorMtx sync.Mutex
+
+	// nrdcModifyMtx serializes NRDC modify procedures of the UE, so two toggles cannot bind different secondary gNBs
+	nrdcModifyMtx sync.Mutex
+
+	ueSecurityCapabilities *ngapIe.UESecurityCapabilities
+
+	handoverState    HandoverState
+	handoverStateMtx sync.Mutex
+
+	// xnPeer is the Xn peer bound to this UE by an API trigger: the NRDC secondary gNB while NRDC is active,
+	// or the source gNB while an incoming handover completes. nil means the config Xn peer (static NRDC only).
+	xnPeer    *xnPeer
+	xnPeerMtx sync.Mutex
+
+	// dcRanDataPlane is the RAN data plane address of the NRDC secondary gNB, sent to the UE in the tunnel update message
+	dcRanDataPlane    *model.TunnelUpdate
+	dcRanDataPlaneMtx sync.Mutex
+
+	pathSwitchResultChan chan error
+	handoverReleaseChan  chan error
+
+	// handoverCommandChan carries the result of an N2 handover preparation: the HANDOVER COMMAND, or the failure
+	handoverCommandChan chan handoverCommandResult
+
+	// n2Handover marks an incoming handover prepared over N2 (HANDOVER REQUEST from the AMF) instead of Xn,
+	// so the target gNB ends it with a HANDOVER NOTIFY rather than a path switch
+	n2Handover bool
+
+	releaseOnce sync.Once
+}
+
+// handoverCommandResult is the outcome of an N2 handover preparation of a UE on the source gNB.
+type handoverCommandResult struct {
+	command model.HandoverCommand
+	err     error
 }
 
 func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *util.IdGenerator[int64]) (*RanUe, error) {
@@ -56,17 +117,25 @@ func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *util.IdGenerator[int64]) (*
 
 		nrdcIndicator:    false,
 		nrdcIndicatorMtx: sync.Mutex{},
+
+		handoverState: HandoverStateNone,
+
+		pathSwitchResultChan: make(chan error, 1),
+		handoverReleaseChan:  make(chan error, 1),
+		handoverCommandChan:  make(chan handoverCommandResult, 1),
 	}, nil
 }
 
 func (r *RanUe) Release(ranUeNgapIdGenerator *util.IdGenerator[int64], teidGenerator *TeidGenerator) error {
 	var errs []error
-	if err := ranUeNgapIdGenerator.Release(r.ranUeNgapId); err != nil {
-		errs = append(errs, fmt.Errorf("error release ran ue ngap id: %v", err))
-	}
-	if err := teidGenerator.ReleaseTeid(r.dlTeid); err != nil {
-		errs = append(errs, err)
-	}
+	r.releaseOnce.Do(func() {
+		if err := ranUeNgapIdGenerator.Release(r.ranUeNgapId); err != nil {
+			errs = append(errs, fmt.Errorf("error release ran ue ngap id: %v", err))
+		}
+		if err := teidGenerator.ReleaseTeid(r.dlTeid); err != nil {
+			errs = append(errs, err)
+		}
+	})
 	return errors.Join(errs...)
 }
 
@@ -143,6 +212,98 @@ func (r *RanUe) GetUeContextReleaseCompleteChan() chan struct{} {
 
 func (r *RanUe) GetPduSessionModifyIndicationCompleteChan() chan struct{} {
 	return r.pduSessionModifyIndicationCompleteChan
+}
+
+func (r *RanUe) SetN1Conn(n1Conn net.Conn) {
+	r.n1Conn = n1Conn
+}
+
+func (r *RanUe) GetMobileIdentity5GS() *ie.MobileId5GS {
+	return r.mobileIdentity5GS
+}
+
+func (r *RanUe) GetUeSecurityCapabilities() *ngapIe.UESecurityCapabilities {
+	return r.ueSecurityCapabilities
+}
+
+func (r *RanUe) SetUeSecurityCapabilities(ueSecurityCapabilities *ngapIe.UESecurityCapabilities) {
+	r.ueSecurityCapabilities = ueSecurityCapabilities
+}
+
+func (r *RanUe) GetPathSwitchResultChan() chan error {
+	return r.pathSwitchResultChan
+}
+
+func (r *RanUe) GetHandoverReleaseChan() chan error {
+	return r.handoverReleaseChan
+}
+
+func (r *RanUe) getHandoverCommandChan() chan handoverCommandResult {
+	return r.handoverCommandChan
+}
+
+// IsN2Handover reports whether the incoming handover of the UE was prepared over N2. It is set before the UE is published.
+func (r *RanUe) IsN2Handover() bool {
+	return r.n2Handover
+}
+
+func (r *RanUe) SetN2Handover(n2Handover bool) {
+	r.n2Handover = n2Handover
+}
+
+func (r *RanUe) GetHandoverState() HandoverState {
+	r.handoverStateMtx.Lock()
+	defer r.handoverStateMtx.Unlock()
+	return r.handoverState
+}
+
+func (r *RanUe) SetHandoverState(state HandoverState) {
+	r.handoverStateMtx.Lock()
+	defer r.handoverStateMtx.Unlock()
+	r.handoverState = state
+}
+
+func (r *RanUe) CompareAndSetHandoverState(from, to HandoverState) bool {
+	r.handoverStateMtx.Lock()
+	defer r.handoverStateMtx.Unlock()
+	if r.handoverState != from {
+		return false
+	}
+	r.handoverState = to
+	return true
+}
+
+func (r *RanUe) GetXnPeer() *xnPeer {
+	r.xnPeerMtx.Lock()
+	defer r.xnPeerMtx.Unlock()
+	return r.xnPeer
+}
+
+func (r *RanUe) SetXnPeer(peer *xnPeer) {
+	r.xnPeerMtx.Lock()
+	defer r.xnPeerMtx.Unlock()
+	r.xnPeer = peer
+}
+
+// TryLockNrdcModify reserves the UE for one NRDC modify procedure, it returns false if another one is in progress.
+func (r *RanUe) TryLockNrdcModify() bool {
+	return r.nrdcModifyMtx.TryLock()
+}
+
+func (r *RanUe) UnlockNrdcModify() {
+	r.nrdcModifyMtx.Unlock()
+}
+
+func (r *RanUe) GetDcRanDataPlane() *model.TunnelUpdate {
+	r.dcRanDataPlaneMtx.Lock()
+	defer r.dcRanDataPlaneMtx.Unlock()
+	return r.dcRanDataPlane
+}
+
+func (r *RanUe) SetDcRanDataPlane(dcRanDataPlane *model.TunnelUpdate) {
+	r.dcRanDataPlaneMtx.Lock()
+	defer r.dcRanDataPlaneMtx.Unlock()
+	r.dcRanDataPlane = dcRanDataPlane
 }
 
 func (r *RanUe) IsNrdcActivated() bool {

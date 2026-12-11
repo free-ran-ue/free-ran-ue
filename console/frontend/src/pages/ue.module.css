@@ -1,0 +1,25 @@
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 280px;
+  max-width: 100%;
+}
+
+.search > svg {
+  position: absolute;
+  left: 0.8rem;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+.search input {
+  padding-left: 2.3rem;
+  background: var(--surface);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}

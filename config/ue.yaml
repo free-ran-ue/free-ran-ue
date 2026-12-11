@@ -36,7 +36,7 @@ ue:
   accessType: "3GPP_ACCESS" # 3GPP_ACCESS, NON_3GPP_ACCESS
 
   nrdc:
-    enable: false # Enable NRDC
+    dcLocalDataPlaneIp: "" # Local IP for the secondary gNB data plane in NR-DC (optional), the gNB tells the UE where the secondary gNB is
 
   ueTunnelDevice: "ueTun" # UE Tunnel Device Name
   ignoreSetupTunnel: false # Ignore Setup Tunnel

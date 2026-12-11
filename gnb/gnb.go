@@ -3,11 +3,13 @@ package gnb
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -88,6 +90,8 @@ type Gnb struct {
 	addressToUe           sync.Map // UDP address -> *(Ran/Xn)Ue
 	imsiTodlTeidAndUeType sync.Map // imsi -> dlTeidAndUeType
 	imsiReadyChans        sync.Map // imsi -> chan struct{}
+	pendingHandoverUes    sync.Map // imsi -> *RanUe
+	handoverOutUes        sync.Map // imsi -> *RanUe
 
 	gtpChannel chan []byte
 
@@ -180,6 +184,8 @@ func NewGnb(config *model.GnbConfig, gnbLogger *logger.GnbLogger) *Gnb {
 		addressToUe:           sync.Map{},
 		imsiTodlTeidAndUeType: sync.Map{},
 		imsiReadyChans:        sync.Map{},
+		pendingHandoverUes:    sync.Map{},
+		handoverOutUes:        sync.Map{},
 
 		ranUeNgapIdGenerator: NewRanUeNgapIdGenerator(),
 		teidGenerator:        NewTeidGenerator(),
@@ -307,20 +313,7 @@ func (g *Gnb) Start(ctx context.Context) error {
 				continue
 			}
 			g.RanLog.Infof("New UE connection accepted from: %v", conn.RemoteAddr())
-			ranUe, err := NewRanUe(conn, g.ranUeNgapIdGenerator)
-			if err != nil {
-				g.RanLog.Errorf("Error creating RAN UE: %v", err)
-				if closeErr := conn.Close(); closeErr != nil {
-					g.RanLog.Errorf("Error closing UE connection: %v", closeErr)
-				}
-				continue
-			}
-			if g.staticNrdc {
-				ranUe.ActivateNrdc()
-			}
-
-			g.ranUeConns.Store(ranUe.GetRanUeId(), ranUe)
-			go g.handleRanConnection(ctx, ranUe)
+			go g.handleNewRanConnection(ctx, conn)
 		}
 	}()
 
@@ -503,11 +496,11 @@ func (g *Gnb) setupN2() error {
 	return nil
 }
 
-func (g *Gnb) setupN1(ranUe *RanUe) error {
+func (g *Gnb) setupN1(ranUe *RanUe, ueRegistrationRequest []byte) error {
 	g.RanLog.Infoln("Setting up N1")
 
 	// ue initialization
-	if err := g.processUeInitialization(ranUe); err != nil {
+	if err := g.processUeInitialization(ranUe, ueRegistrationRequest); err != nil {
 		return fmt.Errorf("error process ue initialization: %v", err)
 	}
 
@@ -533,17 +526,6 @@ func (g *Gnb) setupN1(ranUe *RanUe) error {
 	g.GtpLog.Debugf("Sent DL TEID %s to imsiTodlTeidAndUeType", hex.EncodeToString(ranUe.GetDlTeid()))
 
 	g.RanLog.Infof("UE %s N1 setup complete", ranUe.GetMobileIdentityIMSI())
-	return nil
-}
-
-func (g *Gnb) releaseN1(ranUe *RanUe) error {
-	g.RanLog.Infoln("Waiting for UE to release N1")
-
-	if err := g.processUeDeRegistration(ranUe); err != nil {
-		return fmt.Errorf("error processing UE deregistration: %v", err)
-	}
-
-	g.RanLog.Infoln("N1 released")
 	return nil
 }
 
@@ -612,29 +594,93 @@ func (g *Gnb) startRanDataPlaneServer() error {
 	return nil
 }
 
-func (g *Gnb) handleRanConnection(ctx context.Context, ranUe *RanUe) {
-	defer func() {
-		if err := ranUe.GetN1Conn().Close(); err != nil {
-			g.RanLog.Errorf("Error closing UE connection: %v", err)
+func (g *Gnb) handleNewRanConnection(ctx context.Context, conn net.Conn) {
+	buffer := make([]byte, 1024)
+	n, err := conn.Read(buffer)
+	if err != nil {
+		g.RanLog.Errorf("Error reading first message from UE %v: %v", conn.RemoteAddr(), err)
+		if closeErr := conn.Close(); closeErr != nil {
+			g.RanLog.Errorf("Error closing UE connection: %v", closeErr)
 		}
-		g.RanLog.Infof("Closed UE connection from: %v", ranUe.GetN1Conn().RemoteAddr())
-		if err := ranUe.Release(g.ranUeNgapIdGenerator, g.teidGenerator); err != nil {
-			g.RanLog.Errorf("Error releasing RAN UE: %v", err)
-		}
-		g.ranUeConns.Delete(ranUe.GetRanUeId())
-	}()
+		return
+	}
+	firstMessage := make([]byte, n)
+	copy(firstMessage, buffer[:n])
 
-	if err := g.setupN1(ranUe); err != nil {
+	if strings.HasPrefix(string(firstMessage), constant.UE_HANDOVER_COMPLETE) {
+		imsi, uplinkNas := parseHandoverComplete(firstMessage)
+		g.handleHandoverInConnection(ctx, conn, imsi, uplinkNas)
+		return
+	}
+
+	ranUe, err := NewRanUe(conn, g.ranUeNgapIdGenerator)
+	if err != nil {
+		g.RanLog.Errorf("Error creating RAN UE: %v", err)
+		if closeErr := conn.Close(); closeErr != nil {
+			g.RanLog.Errorf("Error closing UE connection: %v", closeErr)
+		}
+		return
+	}
+	if g.staticNrdc {
+		ranUe.ActivateNrdc()
+	}
+
+	g.ranUeConns.Store(ranUe.GetRanUeId(), ranUe)
+	g.handleRanConnection(ctx, ranUe, firstMessage)
+}
+
+func (g *Gnb) handleRanConnection(ctx context.Context, ranUe *RanUe, registrationRequest []byte) {
+	defer g.closeRanConnection(ranUe)
+
+	if err := g.setupN1(ranUe, registrationRequest); err != nil {
 		g.RanLog.Errorf("Error setting up N1: %v", err)
 		return
 	}
 	g.GtpLog.Debugf("DL TEID: %s, UL TEID: %s", hex.EncodeToString(ranUe.GetDlTeid()), hex.EncodeToString(ranUe.GetUlTeid()))
 
-	if err := g.releaseN1(ranUe); err != nil {
-		g.RanLog.Errorf("Error releasing N1: %v", err)
+	g.waitUeRelease(ctx, ranUe)
+}
+
+// waitUeRelease serves a connected UE until it leaves this gNB. Every NAS message from the UE is relayed to the AMF
+// (e.g. deregistration request, mobility registration update), and the NAS messages from the AMF are relayed to the
+// UE by the NGAP dispatcher. The UE leaves when the AMF releases its UE context, or when it closes its connection:
+// after a handover, or after its deregistration, which the AMF follows with the UE context release.
+func (g *Gnb) waitUeRelease(ctx context.Context, ranUe *RanUe) {
+	imsi := ranUe.GetMobileIdentityIMSI()
+	g.RanLog.Infof("UE %s connected, relaying its NAS messages", imsi)
+
+	relayDone := make(chan error, 1)
+	go func() { relayDone <- g.relayConnectedUplinkNas(ranUe) }()
+
+	select {
+	case <-ranUe.GetUeContextReleaseCompleteChan():
+		g.RanLog.Infof("UE %s context released by AMF", imsi)
+	case err := <-relayDone:
+		if ranUe.GetHandoverState() == HandoverStateHandedOut {
+			g.RanLog.Infof("UE %s left by handover", imsi)
+			return
+		}
+		g.RanLog.Debugf("UE %s connection closed: %v", imsi, err)
+		if err := util.WaitComplete(ranUe.GetUeContextReleaseCompleteChan(), 10*time.Second); err != nil {
+			g.RanLog.Errorf("UE %s closed its connection without UE context release: %v", imsi, err)
+			return
+		}
+		g.RanLog.Infof("UE %s N1 released", imsi)
+	case <-ctx.Done():
+	}
+}
+
+func (g *Gnb) closeRanConnection(ranUe *RanUe) {
+	if err := ranUe.GetN1Conn().Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		g.RanLog.Errorf("Error closing UE connection: %v", err)
+	}
+	g.RanLog.Infof("Closed UE connection from: %v", ranUe.GetN1Conn().RemoteAddr())
+	// a handed out UE is released by its handover procedure, after the release of the UE at this gNB (Xn UE context
+	// release or UE context release command), which still has to find the UE
+	if ranUe.GetHandoverState() == HandoverStateHandedOut {
 		return
 	}
-	g.RanLog.Infof("UE %s N1 released", ranUe.GetMobileIdentityIMSI())
+	g.releaseUeLocally(ranUe)
 }
 
 func (g *Gnb) startDataPlaneProcessor() {
@@ -715,9 +761,39 @@ func (g *Gnb) handleUeDataPlaneInitialPacket(ueAddress *net.UDPAddr, imsi string
 	switch dlTeidAndUeTypeInstance.ueType {
 	case constant.UE_TYPE_RAN:
 		g.RanLog.Infof("Set data plane address %s for UE: %s", ueAddress.String(), dataPlaneUe.GetIMSI())
+		// static NR-DC: the secondary tunnel is set up with the PDU session, tell the UE where the secondary gNB data plane is
+		if ranUe, ok := ue.(*RanUe); ok && g.staticNrdc && ranUe.IsNrdcActivated() {
+			if err := g.sendTunnelUpdate(ranUe, true); err != nil {
+				g.RanLog.Warnf("Error turn on static NRDC at UE %s: %v", dataPlaneUe.GetIMSI(), err)
+			}
+		}
 	case constant.UE_TYPE_XN:
 		g.XnLog.Infof("Set data plane address %s for UE: %s", ueAddress.String(), dataPlaneUe.GetIMSI())
 	}
+}
+
+// sendTunnelUpdate tells the UE to turn NR-DC on (with the secondary gNB's RAN data plane address) or off.
+func (g *Gnb) sendTunnelUpdate(ranUe *RanUe, on bool) error {
+	message := constant.UE_TUNNEL_UPDATE
+	if on {
+		dcRanDataPlane := ranUe.GetDcRanDataPlane()
+		if dcRanDataPlane == nil {
+			return fmt.Errorf("no RAN data plane address of the secondary gNB for UE %s", ranUe.GetMobileIdentityIMSI())
+		}
+		payload, err := json.Marshal(dcRanDataPlane)
+		if err != nil {
+			return fmt.Errorf("error marshal tunnel update: %v", err)
+		}
+		message += " " + string(payload)
+	}
+
+	n, err := ranUe.GetN1Conn().Write([]byte(message))
+	if err != nil {
+		return fmt.Errorf("error send tunnel update to UE: %v", err)
+	}
+	g.RanLog.Tracef("Sent %d bytes of tunnel update to UE", n)
+	g.RanLog.Debugf("Send tunnel update (NRDC %v) to UE %s", on, ranUe.GetMobileIdentityIMSI())
+	return nil
 }
 
 func (g *Gnb) handleUeDataPlanePacket(ueAddress *net.UDPAddr, buffer []byte) {
@@ -745,7 +821,29 @@ func (g *Gnb) relayUplinkNas(ranUe *RanUe, label string) error {
 	g.NasLog.Tracef("Received %d bytes of %s from UE", n, label)
 	g.NasLog.Debugf("Receive %s from UE", label)
 
-	uplinkNasTransport, err := getUplinkNasTransport(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), g.plmnId, g.tai, buf[:n], g.gnbId)
+	return g.sendUplinkNas(ranUe, buf[:n], label)
+}
+
+// relayConnectedUplinkNas relays every NAS message from a connected UE to the AMF, until the UE connection is closed.
+// The messages are security protected, so they are not decoded here.
+func (g *Gnb) relayConnectedUplinkNas(ranUe *RanUe) error {
+	buf := make([]byte, 1024)
+	for {
+		n, err := ranUe.GetN1Conn().Read(buf)
+		if err != nil {
+			return err
+		}
+		g.NasLog.Tracef("Received %d bytes of uplink NAS from UE %s", n, ranUe.GetMobileIdentityIMSI())
+		if err := g.sendUplinkNas(ranUe, buf[:n], "uplink NAS"); err != nil {
+			g.NgapLog.Errorf("Error relay uplink NAS of UE %s: %v", ranUe.GetMobileIdentityIMSI(), err)
+			continue
+		}
+		g.NasLog.Infof("Relayed uplink NAS of UE %s to AMF", ranUe.GetMobileIdentityIMSI())
+	}
+}
+
+func (g *Gnb) sendUplinkNas(ranUe *RanUe, nasPdu []byte, label string) error {
+	uplinkNasTransport, err := getUplinkNasTransport(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), g.plmnId, g.tai, nasPdu, g.gnbId)
 	if err != nil {
 		return fmt.Errorf("error get uplink nas transport: %v", err)
 	}
@@ -758,17 +856,11 @@ func (g *Gnb) relayUplinkNas(ranUe *RanUe, label string) error {
 	return nil
 }
 
-func (g *Gnb) processUeInitialization(ranUe *RanUe) error {
+func (g *Gnb) processUeInitialization(ranUe *RanUe, ueRegistrationRequest []byte) error {
 	g.RanLog.Infoln("Processing UE initialization")
 
-	// receive ue registration request from UE and send to AMF
-	ueRegistrationRequest := make([]byte, 1024)
-	n, err := ranUe.GetN1Conn().Read(ueRegistrationRequest)
-	if err != nil {
-		return fmt.Errorf("error receive ue registration request from UE: %v", err)
-	}
-	g.NasLog.Tracef("Received %d bytes of UE registration request from UE", n)
-	ueRegistrationRequest = ueRegistrationRequest[:n]
+	// send ue registration request to AMF
+	g.NasLog.Tracef("Received %d bytes of UE registration request from UE", len(ueRegistrationRequest))
 
 	gmmMessage, err := nasMessage.ParseGMM(ueRegistrationRequest)
 	if err != nil {
@@ -779,6 +871,7 @@ func (g *Gnb) processUeInitialization(ranUe *RanUe) error {
 		return fmt.Errorf("error decode ue registration request from UE: unexpected message type %T", gmmMessage)
 	}
 	ranUe.SetMobileIdentity5GS(registrationRequest.MobileId5GS)
+	ranUe.SetUeSecurityCapabilities(buildUeSecurityCapabilities(registrationRequest.UESecCapability))
 	g.NasLog.Debugf("Receive UE %s registration request from UE", ranUe.GetMobileIdentityIMSI())
 
 	ueInitialMessage, err := getInitialUeMessage(ranUe.GetRanUeId(), ueRegistrationRequest, g.plmnId, g.tai, g.gnbId)
@@ -787,7 +880,8 @@ func (g *Gnb) processUeInitialization(ranUe *RanUe) error {
 	}
 	g.NgapLog.Tracef("Get initial UE message: %+v", ueInitialMessage)
 
-	if n, err = g.n2Conn.Write(ueInitialMessage); err != nil {
+	n, err := g.n2Conn.Write(ueInitialMessage)
+	if err != nil {
 		return fmt.Errorf("error send initial ue message to AMF: %v", err)
 	}
 	g.NgapLog.Tracef("Sent %d bytes of initial UE message to AMF", n)
@@ -834,8 +928,73 @@ func (g *Gnb) processUePduSessionEstablishment(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe) error {
+// bindNrdcXnPeer decides the Xn peer of an NRDC modify of ranUe.
+// peer is the Xn dial target carried by the trigger. Activation needs it, except on a static NRDC gNB which uses its config Xn peer.
+// On activation the peer is bound to the UE so the following modify confirm and the later deactivation reach the same secondary gNB,
+// and the returned rollback restores the previous binding. On deactivation the bound peer is used, and a non-nil peer must match it.
+func (g *Gnb) bindNrdcXnPeer(ranUe *RanUe, peer *xnPeer) (xnPeer, func(), error) {
+	rollback := func() {}
+
+	if ranUe.IsNrdcActivated() {
+		if bound := g.resolveXnPeer(ranUe.GetXnPeer()); peer != nil && *peer != bound {
+			return xnPeer{}, rollback, fmt.Errorf("%w: UE %s NRDC secondary gNB is at Xn %s, not %s", errXnPeerMismatch, ranUe.GetMobileIdentityIMSI(), bound, *peer)
+		}
+	} else {
+		if peer == nil && !g.staticNrdc {
+			return xnPeer{}, rollback, fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
+		}
+		previous := ranUe.GetXnPeer()
+		ranUe.SetXnPeer(peer)
+		rollback = func() { ranUe.SetXnPeer(previous) }
+	}
+
+	resolved := g.resolveXnPeer(ranUe.GetXnPeer())
+	if resolved.ip == "" || resolved.port == 0 {
+		rollback()
+		return xnPeer{}, func() {}, fmt.Errorf("%w, use %s", errNoXnPeer, constant.API_GNB_UE_NRDC_TARGET)
+	}
+	return resolved, rollback, nil
+}
+
+// forwardModifyIndicationToSecondary sends the modify indication to the secondary gNB at peer, and returns the indication to send to the AMF.
+// accepted reports whether the secondary gNB has processed the indication, after which it holds (or has released) an XnUe for the UE.
+// On activation it keeps the secondary gNB's RAN data plane address in ranUe for the tunnel update message.
+func (g *Gnb) forwardModifyIndicationToSecondary(ranUe *RanUe, peer xnPeer, indication []byte) (forwarded []byte, accepted bool, err error) {
+	activating := !ranUe.IsNrdcActivated()
+
+	forwarded, dcRanDataPlane, err := g.xnPduSessionResourceModifyIndication(peer, ranUe.GetMobileIdentityIMSI(), indication)
+	if err != nil {
+		g.XnLog.Errorf("Error xn pdu session resource modify indication: %v", err)
+		return nil, false, fmt.Errorf("error xn pdu session resource modify indication: %v", err)
+	}
+	g.XnLog.Tracef("Get pdu session modify indication: %+v", forwarded)
+
+	if activating {
+		if dcRanDataPlane == nil {
+			return nil, true, fmt.Errorf("secondary gNB did not give its RAN data plane address, it may still hold UE %s from an earlier activation", ranUe.GetMobileIdentityIMSI())
+		}
+		ranUe.SetDcRanDataPlane(dcRanDataPlane)
+	}
+	return forwarded, true, nil
+}
+
+// processUePduSessionModifyIndication toggles the NRDC state of ranUe, with the Xn peer decided by bindNrdcXnPeer.
+func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe, peer *xnPeer) (err error) {
 	g.NgapLog.Infoln("Processing UE PDU Session Modify Indication")
+
+	secondary, rollback, err := g.bindNrdcXnPeer(ranUe, peer)
+	if err != nil {
+		return err
+	}
+	secondaryAccepted := false
+	defer func() {
+		// once the secondary gNB has accepted the indication it holds an XnUe for the UE, so keep the binding:
+		// a late modify confirm from the AMF and the later deactivation must still reach it
+		if err != nil && !secondaryAccepted {
+			rollback()
+		}
+	}()
+	g.XnLog.Debugf("UE %s NRDC modify uses Xn peer %s", ranUe.GetMobileIdentityIMSI(), secondary)
 
 	pduSessionModifyIndicationTransfer, err := getPDUSessionResourceModifyIndicationTransfer(ranUe.GetDlTeid(), g.ranN3Ip, 1)
 	if err != nil {
@@ -850,11 +1009,9 @@ func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe) error {
 	}
 	g.NgapLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
-	if pduSessionModifyIndication, err = g.xnPduSessionResourceModifyIndication(ranUe.GetMobileIdentityIMSI(), pduSessionModifyIndication); err != nil {
-		g.XnLog.Errorf("Error xn pdu session resource modify indication: %v", err)
-		return fmt.Errorf("error xn pdu session resource modify indication: %v", err)
+	if pduSessionModifyIndication, secondaryAccepted, err = g.forwardModifyIndicationToSecondary(ranUe, secondary, pduSessionModifyIndication); err != nil {
+		return err
 	}
-	g.XnLog.Tracef("Get pdu session modify indication: %+v", pduSessionModifyIndication)
 
 	n, err := g.n2Conn.Write(pduSessionModifyIndication)
 	if err != nil {
@@ -871,59 +1028,60 @@ func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) processUeDeRegistration(ranUe *RanUe) error {
-	g.RanLog.Infoln("Waiting for UE to deregister")
-
-	// receive ue deregistration request from UE and send to AMF
-	if err := g.relayUplinkNas(ranUe, "UE Deregistration Request"); err != nil {
-		return err
-	}
-
-	// wait dispatcher to receive ue deregistration accept from AMF
-	if err := util.WaitComplete(ranUe.GetUeContextReleaseCompleteChan(), 10*time.Second); err != nil {
-		return fmt.Errorf("error waiting for ue context release to complete: %v", err)
-	}
-	g.RanLog.Infoln("UE deregistration complete")
-	return nil
-}
-
-func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(imsi string, ngapPduSessionResourceSetupRequestRaw []byte) (ie.QosFlowPerTNLInformationItem, error) {
+// xnPduSessionResourceSetupRequestTransfer sets up static NR-DC at the secondary gNB. It returns the secondary tunnel,
+// and the secondary gNB's RAN data plane address for the UE.
+func (g *Gnb) xnPduSessionResourceSetupRequestTransfer(peer xnPeer, imsi string, ngapPduSessionResourceSetupRequestRaw []byte) (ie.QosFlowPerTNLInformationItem, *model.TunnelUpdate, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Setup Request Transfer")
 
 	var qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem
 
-	respData, err := g.xnRoundTrip(imsi, ngapPduSessionResourceSetupRequestRaw)
+	respData, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceSetupRequestRaw)
 	if err != nil {
-		return qosFlowPerTNLInformationItem, err
+		return qosFlowPerTNLInformationItem, nil, err
 	}
 
-	if err := ie.UnmarshalBinary(respData, &qosFlowPerTNLInformationItem); err != nil {
-		return qosFlowPerTNLInformationItem, fmt.Errorf("error unmarshal qos flow per tnl information item: %v", err)
+	response, err := parseXnDcResponse(respData)
+	if err != nil {
+		return qosFlowPerTNLInformationItem, nil, err
+	}
+	if err := ie.UnmarshalBinary(response.Data, &qosFlowPerTNLInformationItem); err != nil {
+		return qosFlowPerTNLInformationItem, nil, fmt.Errorf("error unmarshal qos flow per tnl information item: %v", err)
 	}
 	g.XnLog.Tracef("Get QoS Flow per TNL Information Item: %+v", qosFlowPerTNLInformationItem)
 
+	dcRanDataPlane := response.tunnelUpdate()
+	if dcRanDataPlane == nil {
+		return qosFlowPerTNLInformationItem, nil, fmt.Errorf("secondary gNB did not give its RAN data plane address")
+	}
+
 	g.XnLog.Infoln("XN PDU Session Resource Setup Request Transfer completed")
-	return qosFlowPerTNLInformationItem, nil
+	return qosFlowPerTNLInformationItem, dcRanDataPlane, nil
 }
 
-func (g *Gnb) xnPduSessionResourceModifyIndication(imsi string, ngapPduSessionResourceModifyIndicationRaw []byte) ([]byte, error) {
+// xnPduSessionResourceModifyIndication sends the modify indication to the secondary gNB, and returns the indication to send to the AMF:
+// on deactivation (2 -> 1) the same indication as the request, on activation (1 -> 2) the indication with the secondary tunnel.
+// On activation it also returns the secondary gNB's RAN data plane address for the UE.
+func (g *Gnb) xnPduSessionResourceModifyIndication(peer xnPeer, imsi string, ngapPduSessionResourceModifyIndicationRaw []byte) ([]byte, *model.TunnelUpdate, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Modify Indication Transfer")
 
-	// if the modify is from 2 -> 1, here will read the same pdu as the request
-	// if the modify is from 1 -> 2, here will read the appended pdu with secondary tunnel information
-	respData, err := g.xnRoundTrip(imsi, ngapPduSessionResourceModifyIndicationRaw)
+	respData, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceModifyIndicationRaw)
 	if err != nil {
-		return respData, err
+		return nil, nil, err
+	}
+
+	response, err := parseXnDcResponse(respData)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	g.XnLog.Infoln("XN PDU Session Resource Modify Indication Transfer completed")
-	return respData, nil
+	return response.Data, response.tunnelUpdate(), nil
 }
 
-func (g *Gnb) xnPduSessionResourceModifyConfirm(imsi string, ngapPduSessionResourceModifyConfirmRaw []byte) ([]byte, error) {
+func (g *Gnb) xnPduSessionResourceModifyConfirm(peer xnPeer, imsi string, ngapPduSessionResourceModifyConfirmRaw []byte) ([]byte, error) {
 	g.XnLog.Infoln("Processing XN PDU Session Resource Modify Confirm")
 
-	if _, err := g.xnRoundTrip(imsi, ngapPduSessionResourceModifyConfirmRaw); err != nil {
+	if _, err := g.xnRoundTrip(peer, imsi, ngapPduSessionResourceModifyConfirmRaw); err != nil {
 		return nil, err
 	}
 
@@ -980,10 +1138,34 @@ func (g *Gnb) initApiRoutes() util.Routes {
 			HandlerFunc: withLogging("Console GNB Info", g.ApiLog, g.handleConsoleGnbInfo),
 		},
 		{
+			Name:        "Console GNB Xn",
+			Method:      constant.API_GNB_XN_METHOD,
+			Pattern:     constant.API_GNB_XN,
+			HandlerFunc: withLogging("Console GNB Xn", g.ApiLog, g.handleConsoleGnbXn),
+		},
+		{
 			Name:        "Console GNB UE NRDC Modify",
 			Method:      constant.API_GNB_UE_NRDC_METHOD,
 			Pattern:     constant.API_GNB_UE_NRDC,
 			HandlerFunc: withLogging("Console GNB UE NRDC Modify", g.ApiLog, g.handleConsoleGnbUeNrdcModify),
+		},
+		{
+			Name:        "Console GNB UE NRDC Modify Target",
+			Method:      constant.API_GNB_UE_NRDC_TARGET_METHOD,
+			Pattern:     constant.API_GNB_UE_NRDC_TARGET,
+			HandlerFunc: withLogging("Console GNB UE NRDC Modify Target", g.ApiLog, g.handleConsoleGnbUeNrdcModifyTarget),
+		},
+		{
+			Name:        "Console GNB UE Handover Target",
+			Method:      constant.API_GNB_UE_HANDOVER_TARGET_METHOD,
+			Pattern:     constant.API_GNB_UE_HANDOVER_TARGET,
+			HandlerFunc: withLogging("Console GNB UE Handover Target", g.ApiLog, g.handleConsoleGnbUeHandoverTarget),
+		},
+		{
+			Name:        "Console GNB UE N2 Handover",
+			Method:      constant.API_GNB_UE_N2_HANDOVER_METHOD,
+			Pattern:     constant.API_GNB_UE_N2_HANDOVER,
+			HandlerFunc: withLogging("Console GNB UE N2 Handover", g.ApiLog, g.handleConsoleGnbUeN2Handover),
 		},
 	}
 }
@@ -1009,6 +1191,7 @@ func withLogging(name string, lg loggergoModel.LoggerInterface, handler gin.Hand
 
 func (g *Gnb) handleConsoleGnbInfo(c *gin.Context) {
 	plmnId := util.PlmnIdToModels(g.plmnId)
+	tai := util.TaiToModels(g.tai)
 	snssai := util.SNssaiToModels(g.snssai)
 
 	ranUeList := []consoleModel.RanUeInfo{}
@@ -1037,6 +1220,7 @@ func (g *Gnb) handleConsoleGnbInfo(c *gin.Context) {
 			GnbName: g.gnbName,
 
 			PlmnId: plmnId.Mcc + plmnId.Mnc,
+			Tac:    tai.Tac,
 
 			Snssai: consoleModel.SnssaiIE{
 				Sst: strconv.Itoa(int(snssai.Sst)),
@@ -1045,10 +1229,31 @@ func (g *Gnb) handleConsoleGnbInfo(c *gin.Context) {
 
 			RanUeList: ranUeList,
 			XnUeList:  xnUeList,
+
+			XnInterface: consoleModel.XnInterfaceInfo{
+				Enable:     g.xnInterface.enable,
+				ListenIp:   g.xnInterface.xnListenIp,
+				ListenPort: g.xnInterface.xnListenPort,
+				DialIp:     g.xnInterface.xnDialIp,
+				DialPort:   g.xnInterface.xnDialPort,
+			},
 		},
 	})
 }
 
+// handleConsoleGnbXn returns this gNB's Xn listen address, the dial target other gNBs use to reach it.
+func (g *Gnb) handleConsoleGnbXn(c *gin.Context) {
+	c.JSON(http.StatusOK, consoleModel.ConsoleGnbXnResponse{
+		Message: "Get gNB Xn interface successful",
+		XnInterface: consoleModel.GnbXnListenInfo{
+			Enable:     g.xnInterface.enable,
+			ListenIp:   g.xnInterface.xnListenIp,
+			ListenPort: g.xnInterface.xnListenPort,
+		},
+	})
+}
+
+// handleConsoleGnbUeNrdcModify toggles NRDC of a UE with the config Xn peer as the secondary gNB.
 func (g *Gnb) handleConsoleGnbUeNrdcModify(c *gin.Context) {
 	var request consoleModel.ConsoleGnbUeNrdcModifyRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
@@ -1059,30 +1264,71 @@ func (g *Gnb) handleConsoleGnbUeNrdcModify(c *gin.Context) {
 		return
 	}
 
-	var ranUe *RanUe
-	g.ranUeConns.Range(func(key, value any) bool {
-		if value.(*RanUe).GetMobileIdentityIMSI() == request.Imsi {
-			ranUe = value.(*RanUe)
-		}
-		return true
-	})
+	g.ueNrdcModify(c, request.Imsi, nil)
+}
 
-	if ranUe == nil {
-		g.ApiLog.Warnf("UE %s not found", request.Imsi)
-		c.JSON(http.StatusNotFound, consoleModel.ConsoleGnbUeNrdcModifyResponse{
-			Message: fmt.Sprintf("UE %s not found", request.Imsi),
+// handleConsoleGnbUeNrdcModifyTarget toggles NRDC of a UE with the Xn dial target carried by the request as the secondary gNB.
+func (g *Gnb) handleConsoleGnbUeNrdcModifyTarget(c *gin.Context) {
+	var request consoleModel.GnbUeXnTargetRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		g.ApiLog.Warnf("Error bind gnb ue nrdc modify target request: %v", err)
+		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: fmt.Sprintf("Error bind gnb ue nrdc modify target request: %v", err),
 		})
 		return
 	}
-	if err := g.processUePduSessionModifyIndication(ranUe); err != nil {
+
+	peer, err := newXnPeer(request.XnDialIp, request.XnDialPort)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: err.Error(),
+		})
+		return
+	}
+
+	g.ueNrdcModify(c, request.Imsi, peer)
+}
+
+func (g *Gnb) ueNrdcModify(c *gin.Context, imsi string, peer *xnPeer) {
+	ranUe := g.findRanUeByImsi(imsi)
+	if ranUe == nil {
+		g.ApiLog.Warnf("UE %s not found", imsi)
+		c.JSON(http.StatusNotFound, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: fmt.Sprintf("UE %s not found", imsi),
+		})
+		return
+	}
+	if state := ranUe.GetHandoverState(); state != HandoverStateNone {
+		g.ApiLog.Warnf("UE %s is in handover state %s", imsi, state)
+		c.JSON(http.StatusConflict, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: fmt.Sprintf("UE %s is in handover, NRDC modify is not allowed", imsi),
+		})
+		return
+	}
+	if !ranUe.TryLockNrdcModify() {
+		g.ApiLog.Warnf("UE %s NRDC modify is already in progress", imsi)
+		c.JSON(http.StatusConflict, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+			Message: fmt.Sprintf("UE %s NRDC modify is already in progress", imsi),
+		})
+		return
+	}
+	defer ranUe.UnlockNrdcModify()
+	if err := g.processUePduSessionModifyIndication(ranUe, peer); err != nil {
 		g.ApiLog.Errorf("Error process ue pdu session modify indication: %v", err)
-		c.JSON(http.StatusInternalServerError, consoleModel.ConsoleGnbUeNrdcModifyResponse{
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, errXnPeerMismatch):
+			status = http.StatusConflict
+		case errors.Is(err, errNoXnPeer):
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, consoleModel.ConsoleGnbUeNrdcModifyResponse{
 			Message: fmt.Sprintf("Error process ue pdu session modify indication: %v", err),
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, consoleModel.ConsoleGnbUeNrdcModifyResponse{
-		Message: fmt.Sprintf("UE %s NRDC modify success", request.Imsi),
+		Message: fmt.Sprintf("UE %s NRDC modify success", imsi),
 	})
 }

@@ -1,5 +1,6 @@
 .gitignore
 .npmignore
+.openapi-generator-ignore
 api.ts
 base.ts
 common.ts
@@ -17,6 +18,8 @@ docs/ApiConsoleGnbUeNrdcPost401Response.md
 docs/ApiConsoleGnbUeNrdcPost404Response.md
 docs/ApiConsoleGnbUeNrdcPost500Response.md
 docs/ApiConsoleGnbUeNrdcPostRequest.md
+docs/ApiConsoleGnbXnPost200Response.md
+docs/ApiConsoleGnbXnPostRequest.md
 docs/ApiConsoleLoginPost200Response.md
 docs/ApiConsoleLoginPost400Response.md
 docs/ApiConsoleLoginPost401Response.md
@@ -28,8 +31,13 @@ docs/EmptyGnbInfo.md
 docs/EmptyGnbInfoSnssai.md
 docs/GNBApi.md
 docs/GnbInfo.md
+docs/GnbXnListen.md
+docs/MessageResponse.md
+docs/N2HandoverRequest.md
 docs/RanUe.md
 docs/Snssai.md
+docs/XnInterface.md
+docs/XnTargetRequest.md
 docs/XnUe.md
 git_push.sh
 index.ts

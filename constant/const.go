@@ -1,6 +1,9 @@
 package constant
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
 type UeType string
 
@@ -38,6 +41,14 @@ const (
 	UE_DATA_PLANE_INITIAL_PACKET = "initial packet"
 	UE_TUNNEL_UPDATE             = "tunnel update"
 	UE_IMSI_PREFIX               = "imsi-"
+
+	UE_HANDOVER_COMMAND  = "handover command"
+	UE_HANDOVER_COMPLETE = "handover complete"
+)
+
+// for handover
+const (
+	HANDOVER_TIMEOUT = 10 * time.Second
 )
 
 // for logger
@@ -95,8 +106,22 @@ const (
 	API_GNB_INFO        = "/info"
 	API_GNB_INFO_METHOD = http.MethodGet
 
+	API_GNB_XN        = "/xn"
+	API_GNB_XN_METHOD = http.MethodGet
+
 	API_GNB_UE_NRDC        = "/ue/nrdc"
 	API_GNB_UE_NRDC_METHOD = http.MethodPost
+
+	// target variants carry the Xn dial target in the request
+	API_GNB_UE_NRDC_TARGET        = "/ue/nrdc/target"
+	API_GNB_UE_NRDC_TARGET_METHOD = http.MethodPost
+
+	API_GNB_UE_HANDOVER_TARGET        = "/ue/handover/target"
+	API_GNB_UE_HANDOVER_TARGET_METHOD = http.MethodPost
+
+	// API_GNB_UE_N2_HANDOVER hands a UE over to the target gNB (gNB ID + TAC) over N2
+	API_GNB_UE_N2_HANDOVER        = "/ue/handover/n2"
+	API_GNB_UE_N2_HANDOVER_METHOD = http.MethodPost
 )
 
 // for console
@@ -106,6 +131,18 @@ const (
 	API_REQUEST_GNB_INFO        = API_PREFIX_GNB + API_GNB_INFO
 	API_REQUEST_GNB_INFO_METHOD = API_GNB_INFO_METHOD
 
+	API_REQUEST_GNB_XN        = API_PREFIX_GNB + API_GNB_XN
+	API_REQUEST_GNB_XN_METHOD = API_GNB_XN_METHOD
+
 	API_REQUEST_GNB_UE_NRDC        = API_PREFIX_GNB + API_GNB_UE_NRDC
 	API_REQUEST_GNB_UE_NRDC_METHOD = API_GNB_UE_NRDC_METHOD
+
+	API_REQUEST_GNB_UE_NRDC_TARGET        = API_PREFIX_GNB + API_GNB_UE_NRDC_TARGET
+	API_REQUEST_GNB_UE_NRDC_TARGET_METHOD = API_GNB_UE_NRDC_TARGET_METHOD
+
+	API_REQUEST_GNB_UE_HANDOVER_TARGET        = API_PREFIX_GNB + API_GNB_UE_HANDOVER_TARGET
+	API_REQUEST_GNB_UE_HANDOVER_TARGET_METHOD = API_GNB_UE_HANDOVER_TARGET_METHOD
+
+	API_REQUEST_GNB_UE_N2_HANDOVER        = API_PREFIX_GNB + API_GNB_UE_N2_HANDOVER
+	API_REQUEST_GNB_UE_N2_HANDOVER_METHOD = API_GNB_UE_N2_HANDOVER_METHOD
 )

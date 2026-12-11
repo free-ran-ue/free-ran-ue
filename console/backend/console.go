@@ -142,10 +142,34 @@ func (cs *console) initRoutes() util.Routes {
 			HandlerFunc: withLogging("Console GNB Info", cs.GnbLog, cs.handleConsoleGnbInfo),
 		},
 		{
+			Name:        "Console GNB Xn",
+			Method:      http.MethodPost,
+			Pattern:     "/gnb/xn",
+			HandlerFunc: withLogging("Console GNB Xn", cs.GnbLog, cs.handleConsoleGnbXn),
+		},
+		{
 			Name:        "Console GNB UE NRDC Modify",
 			Method:      http.MethodPost,
 			Pattern:     "/gnb/ue/nrdc",
 			HandlerFunc: withLogging("Console GNB UE NRDC Modify", cs.GnbLog, cs.handleConsoleGnbUeNrdcModify),
+		},
+		{
+			Name:        "Console GNB UE NRDC Modify Target",
+			Method:      http.MethodPost,
+			Pattern:     "/gnb/ue/nrdc/target",
+			HandlerFunc: withLogging("Console GNB UE NRDC Modify Target", cs.GnbLog, cs.handleConsoleGnbUeNrdcModifyTarget),
+		},
+		{
+			Name:        "Console GNB UE Handover Target",
+			Method:      http.MethodPost,
+			Pattern:     "/gnb/ue/handover/target",
+			HandlerFunc: withLogging("Console GNB UE Handover Target", cs.GnbLog, cs.handleConsoleGnbUeHandoverTarget),
+		},
+		{
+			Name:        "Console GNB UE N2 Handover",
+			Method:      http.MethodPost,
+			Pattern:     "/gnb/ue/handover/n2",
+			HandlerFunc: withLogging("Console GNB UE N2 Handover", cs.GnbLog, cs.handleConsoleGnbUeN2Handover),
 		},
 	}
 }

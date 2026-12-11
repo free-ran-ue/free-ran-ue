@@ -237,6 +237,44 @@ export interface ApiConsoleGnbUeNrdcPostRequest {
 /**
  * 
  * @export
+ * @interface ApiConsoleGnbXnPost200Response
+ */
+export interface ApiConsoleGnbXnPost200Response {
+    /**
+     * 
+     * @type {string}
+     * @memberof ApiConsoleGnbXnPost200Response
+     */
+    'message'?: string;
+    /**
+     * 
+     * @type {GnbXnListen}
+     * @memberof ApiConsoleGnbXnPost200Response
+     */
+    'xnInterface'?: GnbXnListen;
+}
+/**
+ * 
+ * @export
+ * @interface ApiConsoleGnbXnPostRequest
+ */
+export interface ApiConsoleGnbXnPostRequest {
+    /**
+     * gNB API IP
+     * @type {string}
+     * @memberof ApiConsoleGnbXnPostRequest
+     */
+    'ip': string;
+    /**
+     * gNB API port
+     * @type {number}
+     * @memberof ApiConsoleGnbXnPostRequest
+     */
+    'port': number;
+}
+/**
+ * 
+ * @export
  * @interface ApiConsoleLoginPost200Response
  */
 export interface ApiConsoleLoginPost200Response {
@@ -430,6 +468,12 @@ export interface GnbInfo {
     'plmnId'?: string;
     /**
      * 
+     * @type {string}
+     * @memberof GnbInfo
+     */
+    'tac'?: string;
+    /**
+     * 
      * @type {Snssai}
      * @memberof GnbInfo
      */
@@ -446,6 +490,87 @@ export interface GnbInfo {
      * @memberof GnbInfo
      */
     'xnUeList'?: Array<XnUe>;
+    /**
+     * 
+     * @type {XnInterface}
+     * @memberof GnbInfo
+     */
+    'xnInterface'?: XnInterface;
+}
+/**
+ * 
+ * @export
+ * @interface GnbXnListen
+ */
+export interface GnbXnListen {
+    /**
+     * 
+     * @type {boolean}
+     * @memberof GnbXnListen
+     */
+    'enable'?: boolean;
+    /**
+     * 
+     * @type {string}
+     * @memberof GnbXnListen
+     */
+    'listenIp'?: string;
+    /**
+     * 
+     * @type {number}
+     * @memberof GnbXnListen
+     */
+    'listenPort'?: number;
+}
+/**
+ * 
+ * @export
+ * @interface MessageResponse
+ */
+export interface MessageResponse {
+    /**
+     * 
+     * @type {string}
+     * @memberof MessageResponse
+     */
+    'message'?: string;
+}
+/**
+ * 
+ * @export
+ * @interface N2HandoverRequest
+ */
+export interface N2HandoverRequest {
+    /**
+     * Source gNB API IP
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'ip': string;
+    /**
+     * Source gNB API port
+     * @type {number}
+     * @memberof N2HandoverRequest
+     */
+    'port': number;
+    /**
+     * 
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'imsi': string;
+    /**
+     * Target gNB ID, 3 or 4 bytes of hex
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'targetGnbId': string;
+    /**
+     * TAC of the target gNB, 3 bytes of hex
+     * @type {string}
+     * @memberof N2HandoverRequest
+     */
+    'targetTac': string;
 }
 /**
  * 
@@ -484,6 +609,80 @@ export interface Snssai {
      * @memberof Snssai
      */
     'sd'?: string;
+}
+/**
+ * 
+ * @export
+ * @interface XnInterface
+ */
+export interface XnInterface {
+    /**
+     * 
+     * @type {boolean}
+     * @memberof XnInterface
+     */
+    'enable'?: boolean;
+    /**
+     * 
+     * @type {string}
+     * @memberof XnInterface
+     */
+    'listenIp'?: string;
+    /**
+     * 
+     * @type {number}
+     * @memberof XnInterface
+     */
+    'listenPort'?: number;
+    /**
+     * Config Xn peer, only set on a static NRDC gNB
+     * @type {string}
+     * @memberof XnInterface
+     */
+    'dialIp'?: string;
+    /**
+     * Config Xn peer, only set on a static NRDC gNB
+     * @type {number}
+     * @memberof XnInterface
+     */
+    'dialPort'?: number;
+}
+/**
+ * 
+ * @export
+ * @interface XnTargetRequest
+ */
+export interface XnTargetRequest {
+    /**
+     * Source gNB API IP
+     * @type {string}
+     * @memberof XnTargetRequest
+     */
+    'ip': string;
+    /**
+     * Source gNB API port
+     * @type {number}
+     * @memberof XnTargetRequest
+     */
+    'port': number;
+    /**
+     * 
+     * @type {string}
+     * @memberof XnTargetRequest
+     */
+    'imsi': string;
+    /**
+     * Xn address the source gNB dials, the target gNB\'s Xn listen IP
+     * @type {string}
+     * @memberof XnTargetRequest
+     */
+    'xnDialIp': string;
+    /**
+     * Xn port the source gNB dials, the target gNB\'s Xn listen port
+     * @type {number}
+     * @memberof XnTargetRequest
+     */
+    'xnDialPort': number;
 }
 /**
  * 
@@ -792,7 +991,87 @@ export const GNBApiAxiosParamCreator = function (configuration?: Configuration) 
             };
         },
         /**
-         * Modify the NRDC status of a specific UE
+         * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+         * @summary N2 Handover UE to Target gNB
+         * @param {N2HandoverRequest} n2HandoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeHandoverN2Post: async (n2HandoverRequest: N2HandoverRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'n2HandoverRequest' is not null or undefined
+            assertParamExists('apiConsoleGnbUeHandoverN2Post', 'n2HandoverRequest', n2HandoverRequest)
+            const localVarPath = `/api/console/gnb/ue/handover/n2`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(n2HandoverRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
+         * @summary Xn Handover UE to Target gNB
+         * @param {XnTargetRequest} xnTargetRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeHandoverTargetPost: async (xnTargetRequest: XnTargetRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'xnTargetRequest' is not null or undefined
+            assertParamExists('apiConsoleGnbUeHandoverTargetPost', 'xnTargetRequest', xnTargetRequest)
+            const localVarPath = `/api/console/gnb/ue/handover/target`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(xnTargetRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Toggle the NRDC status of a UE without an Xn dial target. Use it to turn off NRDC (the master gNB releases the secondary gNB bound to the UE), or to toggle NRDC on a static NRDC gNB, which uses its config Xn peer. To turn on dynamic NRDC, use /api/console/gnb/ue/nrdc/target.
          * @summary Modify UE NRDC Status
          * @param {ApiConsoleGnbUeNrdcPostRequest} apiConsoleGnbUeNrdcPostRequest 
          * @param {*} [options] Override http request option.
@@ -831,6 +1110,86 @@ export const GNBApiAxiosParamCreator = function (configuration?: Configuration) 
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Toggle the NRDC status of a UE with the Xn dial target in the request as the secondary gNB. On deactivation, the target must be the secondary gNB the UE is currently using.
+         * @summary Modify UE NRDC Status with Target gNB
+         * @param {XnTargetRequest} xnTargetRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeNrdcTargetPost: async (xnTargetRequest: XnTargetRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'xnTargetRequest' is not null or undefined
+            assertParamExists('apiConsoleGnbUeNrdcTargetPost', 'xnTargetRequest', xnTargetRequest)
+            const localVarPath = `/api/console/gnb/ue/nrdc/target`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(xnTargetRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Get the Xn listen address of a gNB, used as the Xn dial target of another gNB
+         * @summary Get gNB Xn Listen Address
+         * @param {ApiConsoleGnbXnPostRequest} apiConsoleGnbXnPostRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbXnPost: async (apiConsoleGnbXnPostRequest: ApiConsoleGnbXnPostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'apiConsoleGnbXnPostRequest' is not null or undefined
+            assertParamExists('apiConsoleGnbXnPost', 'apiConsoleGnbXnPostRequest', apiConsoleGnbXnPostRequest)
+            const localVarPath = `/api/console/gnb/xn`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiConsoleGnbXnPostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -855,7 +1214,33 @@ export const GNBApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Modify the NRDC status of a specific UE
+         * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+         * @summary N2 Handover UE to Target gNB
+         * @param {N2HandoverRequest} n2HandoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiConsoleGnbUeHandoverN2Post(n2HandoverRequest: N2HandoverRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MessageResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiConsoleGnbUeHandoverN2Post(n2HandoverRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['GNBApi.apiConsoleGnbUeHandoverN2Post']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
+         * @summary Xn Handover UE to Target gNB
+         * @param {XnTargetRequest} xnTargetRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiConsoleGnbUeHandoverTargetPost(xnTargetRequest: XnTargetRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MessageResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiConsoleGnbUeHandoverTargetPost(xnTargetRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['GNBApi.apiConsoleGnbUeHandoverTargetPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Toggle the NRDC status of a UE without an Xn dial target. Use it to turn off NRDC (the master gNB releases the secondary gNB bound to the UE), or to toggle NRDC on a static NRDC gNB, which uses its config Xn peer. To turn on dynamic NRDC, use /api/console/gnb/ue/nrdc/target.
          * @summary Modify UE NRDC Status
          * @param {ApiConsoleGnbUeNrdcPostRequest} apiConsoleGnbUeNrdcPostRequest 
          * @param {*} [options] Override http request option.
@@ -865,6 +1250,32 @@ export const GNBApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiConsoleGnbUeNrdcPost(apiConsoleGnbUeNrdcPostRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['GNBApi.apiConsoleGnbUeNrdcPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Toggle the NRDC status of a UE with the Xn dial target in the request as the secondary gNB. On deactivation, the target must be the secondary gNB the UE is currently using.
+         * @summary Modify UE NRDC Status with Target gNB
+         * @param {XnTargetRequest} xnTargetRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiConsoleGnbUeNrdcTargetPost(xnTargetRequest: XnTargetRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MessageResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiConsoleGnbUeNrdcTargetPost(xnTargetRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['GNBApi.apiConsoleGnbUeNrdcTargetPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Get the Xn listen address of a gNB, used as the Xn dial target of another gNB
+         * @summary Get gNB Xn Listen Address
+         * @param {ApiConsoleGnbXnPostRequest} apiConsoleGnbXnPostRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiConsoleGnbXnPost(apiConsoleGnbXnPostRequest: ApiConsoleGnbXnPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiConsoleGnbXnPost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiConsoleGnbXnPost(apiConsoleGnbXnPostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['GNBApi.apiConsoleGnbXnPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
@@ -888,7 +1299,27 @@ export const GNBApiFactory = function (configuration?: Configuration, basePath?:
             return localVarFp.apiConsoleGnbInfoPost(apiConsoleGnbInfoPostRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Modify the NRDC status of a specific UE
+         * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+         * @summary N2 Handover UE to Target gNB
+         * @param {N2HandoverRequest} n2HandoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeHandoverN2Post(n2HandoverRequest: N2HandoverRequest, options?: RawAxiosRequestConfig): AxiosPromise<MessageResponse> {
+            return localVarFp.apiConsoleGnbUeHandoverN2Post(n2HandoverRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
+         * @summary Xn Handover UE to Target gNB
+         * @param {XnTargetRequest} xnTargetRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeHandoverTargetPost(xnTargetRequest: XnTargetRequest, options?: RawAxiosRequestConfig): AxiosPromise<MessageResponse> {
+            return localVarFp.apiConsoleGnbUeHandoverTargetPost(xnTargetRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Toggle the NRDC status of a UE without an Xn dial target. Use it to turn off NRDC (the master gNB releases the secondary gNB bound to the UE), or to toggle NRDC on a static NRDC gNB, which uses its config Xn peer. To turn on dynamic NRDC, use /api/console/gnb/ue/nrdc/target.
          * @summary Modify UE NRDC Status
          * @param {ApiConsoleGnbUeNrdcPostRequest} apiConsoleGnbUeNrdcPostRequest 
          * @param {*} [options] Override http request option.
@@ -896,6 +1327,26 @@ export const GNBApiFactory = function (configuration?: Configuration, basePath?:
          */
         apiConsoleGnbUeNrdcPost(apiConsoleGnbUeNrdcPostRequest: ApiConsoleGnbUeNrdcPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiConsoleGnbUeNrdcPost200Response> {
             return localVarFp.apiConsoleGnbUeNrdcPost(apiConsoleGnbUeNrdcPostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Toggle the NRDC status of a UE with the Xn dial target in the request as the secondary gNB. On deactivation, the target must be the secondary gNB the UE is currently using.
+         * @summary Modify UE NRDC Status with Target gNB
+         * @param {XnTargetRequest} xnTargetRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbUeNrdcTargetPost(xnTargetRequest: XnTargetRequest, options?: RawAxiosRequestConfig): AxiosPromise<MessageResponse> {
+            return localVarFp.apiConsoleGnbUeNrdcTargetPost(xnTargetRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Get the Xn listen address of a gNB, used as the Xn dial target of another gNB
+         * @summary Get gNB Xn Listen Address
+         * @param {ApiConsoleGnbXnPostRequest} apiConsoleGnbXnPostRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiConsoleGnbXnPost(apiConsoleGnbXnPostRequest: ApiConsoleGnbXnPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiConsoleGnbXnPost200Response> {
+            return localVarFp.apiConsoleGnbXnPost(apiConsoleGnbXnPostRequest, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -920,7 +1371,31 @@ export class GNBApi extends BaseAPI {
     }
 
     /**
-     * Modify the NRDC status of a specific UE
+     * Hand over a single connection UE from the source gNB to the target gNB over N2, through the AMF. The target gNB is identified by its gNB ID and TAC, as in its NG setup; get them from /api/console/gnb/info of the target gNB. Whether the target gNB is served by the same AMF or another AMF is decided by the core network.
+     * @summary N2 Handover UE to Target gNB
+     * @param {N2HandoverRequest} n2HandoverRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof GNBApi
+     */
+    public apiConsoleGnbUeHandoverN2Post(n2HandoverRequest: N2HandoverRequest, options?: RawAxiosRequestConfig) {
+        return GNBApiFp(this.configuration).apiConsoleGnbUeHandoverN2Post(n2HandoverRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Hand over a single connection UE from the source gNB to the gNB at the Xn dial target in the request. Get the target gNB\'s Xn listen address from /api/console/gnb/xn and pass it as xnDialIp/xnDialPort.
+     * @summary Xn Handover UE to Target gNB
+     * @param {XnTargetRequest} xnTargetRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof GNBApi
+     */
+    public apiConsoleGnbUeHandoverTargetPost(xnTargetRequest: XnTargetRequest, options?: RawAxiosRequestConfig) {
+        return GNBApiFp(this.configuration).apiConsoleGnbUeHandoverTargetPost(xnTargetRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Toggle the NRDC status of a UE without an Xn dial target. Use it to turn off NRDC (the master gNB releases the secondary gNB bound to the UE), or to toggle NRDC on a static NRDC gNB, which uses its config Xn peer. To turn on dynamic NRDC, use /api/console/gnb/ue/nrdc/target.
      * @summary Modify UE NRDC Status
      * @param {ApiConsoleGnbUeNrdcPostRequest} apiConsoleGnbUeNrdcPostRequest 
      * @param {*} [options] Override http request option.
@@ -929,6 +1404,30 @@ export class GNBApi extends BaseAPI {
      */
     public apiConsoleGnbUeNrdcPost(apiConsoleGnbUeNrdcPostRequest: ApiConsoleGnbUeNrdcPostRequest, options?: RawAxiosRequestConfig) {
         return GNBApiFp(this.configuration).apiConsoleGnbUeNrdcPost(apiConsoleGnbUeNrdcPostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Toggle the NRDC status of a UE with the Xn dial target in the request as the secondary gNB. On deactivation, the target must be the secondary gNB the UE is currently using.
+     * @summary Modify UE NRDC Status with Target gNB
+     * @param {XnTargetRequest} xnTargetRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof GNBApi
+     */
+    public apiConsoleGnbUeNrdcTargetPost(xnTargetRequest: XnTargetRequest, options?: RawAxiosRequestConfig) {
+        return GNBApiFp(this.configuration).apiConsoleGnbUeNrdcTargetPost(xnTargetRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Get the Xn listen address of a gNB, used as the Xn dial target of another gNB
+     * @summary Get gNB Xn Listen Address
+     * @param {ApiConsoleGnbXnPostRequest} apiConsoleGnbXnPostRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof GNBApi
+     */
+    public apiConsoleGnbXnPost(apiConsoleGnbXnPostRequest: ApiConsoleGnbXnPostRequest, options?: RawAxiosRequestConfig) {
+        return GNBApiFp(this.configuration).apiConsoleGnbXnPost(apiConsoleGnbXnPostRequest, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

@@ -1,12 +1,15 @@
 package gnb
 
 import (
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
+	"github.com/free-ran-ue/free-ran-ue/v2/model"
 	"github.com/free-ran-ue/util"
 	"github.com/free5gc/ngap/ie"
 	"github.com/free5gc/ngap/message"
@@ -59,6 +62,23 @@ func (d *ngapDispatcher) dispatch(g *Gnb, ngapRaw []byte) {
 	case *message.PDUSessionResourceModifyConfirm:
 		g.NgapLog.Debugln("Processing NGAP PDU Session Resource Modify Indication")
 		d.pduSessionResourceModifyIndicationProcessor(g, msg, ngapRaw)
+	case *message.PathSwitchRequestAcknowledge:
+		g.NgapLog.Debugln("Processing NGAP Path Switch Request Acknowledge")
+		d.pathSwitchRequestAcknowledgeProcessor(g, msg)
+	case *message.PathSwitchRequestFailure:
+		g.NgapLog.Debugln("Processing NGAP Path Switch Request Failure")
+		d.pathSwitchRequestFailureProcessor(g, msg)
+	case *message.HandoverRequest:
+		g.NgapLog.Debugln("Processing NGAP Handover Request")
+		d.handoverRequestProcessor(g, msg)
+	case *message.HandoverCommand:
+		g.NgapLog.Debugln("Processing NGAP Handover Command")
+		d.handoverCommandProcessor(g, msg)
+	case *message.HandoverPreparationFailure:
+		g.NgapLog.Debugln("Processing NGAP Handover Preparation Failure")
+		d.handoverPreparationFailureProcessor(g, msg)
+	case *message.HandoverCancelAcknowledge:
+		g.NgapLog.Infoln("Received NGAP Handover Cancel Acknowledge")
 	default:
 		g.NgapLog.Warnf("Unknown NGAP PDU message: %T", ngapMsg)
 	}
@@ -205,8 +225,11 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		err                          error
 	)
 	if ranUe.IsNrdcActivated() {
-		if qosFlowPerTNLInformationItem, err = g.xnPduSessionResourceSetupRequestTransfer(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
+		var dcRanDataPlane *model.TunnelUpdate
+		if qosFlowPerTNLInformationItem, dcRanDataPlane, err = g.xnPduSessionResourceSetupRequestTransfer(g.resolveXnPeer(ranUe.GetXnPeer()), ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
 			g.XnLog.Warnf("Error xn pdu session resource setup request transfer: %v", err)
+		} else {
+			ranUe.SetDcRanDataPlane(dcRanDataPlane)
 		}
 	}
 
@@ -283,6 +306,15 @@ func (d *ngapDispatcher) ueContextReleaseProcessor(g *Gnb, msg *message.UEContex
 	g.NgapLog.Tracef("Sent %d bytes of ngap ue context release complete message to AMF", n)
 	g.NgapLog.Debugln("Send ngap ue context release complete message to AMF")
 
+	// the AMF releases the source side of an N2 handover after the target gNB notified the UE's arrival
+	if ranUe.GetHandoverState() == HandoverStateHandedOut {
+		select {
+		case ranUe.GetHandoverReleaseChan() <- xnUeContextReleaseResult(msg):
+		default:
+		}
+		return
+	}
+
 	util.SignalComplete(ranUe.GetUeContextReleaseCompleteChan())
 }
 
@@ -317,27 +349,24 @@ func (d *ngapDispatcher) pduSessionResourceModifyIndicationProcessor(g *Gnb, msg
 
 	// send confirm to Xm for update xnUE ULTEID
 	if !ranUe.IsNrdcActivated() {
-		if _, err := g.xnPduSessionResourceModifyConfirm(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
+		if _, err := g.xnPduSessionResourceModifyConfirm(g.resolveXnPeer(ranUe.GetXnPeer()), ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
 			g.XnLog.Errorf("Error xn pdu session resource modify confirm: %v", err)
 			return
 		}
 		g.XnLog.Debugln("XN PDU Session Resource Modify Confirm sent")
 	}
 
-	// send modify message to UE
-	modifyMessage := []byte(constant.UE_TUNNEL_UPDATE)
-
-	n, err := ranUe.GetN1Conn().Write(modifyMessage)
-	if err != nil {
-		g.NgapLog.Errorf("Error send modify message to UE: %v", err)
+	// tell the UE to turn NRDC on (with the secondary gNB's data plane address) or off
+	if err := g.sendTunnelUpdate(ranUe, !ranUe.IsNrdcActivated()); err != nil {
+		g.NgapLog.Errorf("Error send tunnel update to UE: %v", err)
 		return
 	}
-	g.NgapLog.Tracef("Sent %d bytes of modify message to UE", n)
-	g.NgapLog.Debugln("Send Modify Message to UE")
 
 	// update ranUe NRDC status
 	if ranUe.IsNrdcActivated() {
 		ranUe.DeactivateNrdc()
+		ranUe.SetXnPeer(nil)
+		ranUe.SetDcRanDataPlane(nil)
 		g.NgapLog.Infof("UE %s NRDC deactivated", ranUe.GetMobileIdentityIMSI())
 	} else {
 		ranUe.ActivateNrdc()
@@ -345,4 +374,66 @@ func (d *ngapDispatcher) pduSessionResourceModifyIndicationProcessor(g *Gnb, msg
 	}
 
 	util.SignalComplete(ranUe.GetPduSessionModifyIndicationCompleteChan())
+}
+
+func signalPathSwitchResult(ranUe *RanUe, result error) {
+	select {
+	case ranUe.GetPathSwitchResultChan() <- result:
+	default:
+	}
+}
+
+func (d *ngapDispatcher) pathSwitchRequestAcknowledgeProcessor(g *Gnb, msg *message.PathSwitchRequestAcknowledge) {
+	if msg.AMFUENGAPID == nil || msg.RANUENGAPID == nil {
+		g.NgapLog.Errorf("Error path switch request acknowledge: missing mandatory IE")
+		return
+	}
+
+	amfUeNgapId := msg.AMFUENGAPID.Value
+	ranUeNgapId := msg.RANUENGAPID.Value
+
+	ueValue, exist := g.ranUeConns.Load(ranUeNgapId)
+	if !exist {
+		g.NgapLog.Errorf("Error path switch request acknowledge: Ran UE with ranUeNgapId %d not found", ranUeNgapId)
+		return
+	}
+	ranUe := ueValue.(*RanUe)
+
+	if ranUe.GetAmfUeId() != amfUeNgapId {
+		g.NgapLog.Errorf("Error path switch request acknowledge: Ran UE with ranUeNgapId %d has amfUeNgapId %d, expected %d", ranUeNgapId, ranUe.GetAmfUeId(), amfUeNgapId)
+		signalPathSwitchResult(ranUe, fmt.Errorf("amfUeNgapId mismatch: got %d, expected %d", amfUeNgapId, ranUe.GetAmfUeId()))
+		return
+	}
+
+	ulTeid, err := ulTeidFromPathSwitchRequestAcknowledge(msg, constant.PDU_SESSION_ID)
+	if err != nil {
+		g.NgapLog.Errorf("Error path switch request acknowledge: %v", err)
+		signalPathSwitchResult(ranUe, err)
+		return
+	}
+	if ulTeid != nil {
+		ranUe.SetUlTeid(ulTeid)
+		g.NgapLog.Debugf("UE %s UL TEID updated to %s by path switch", ranUe.GetMobileIdentityIMSI(), hex.EncodeToString(ulTeid))
+	}
+
+	g.NgapLog.Infof("UE %s path switch acknowledged by AMF", ranUe.GetMobileIdentityIMSI())
+	signalPathSwitchResult(ranUe, nil)
+}
+
+func (d *ngapDispatcher) pathSwitchRequestFailureProcessor(g *Gnb, msg *message.PathSwitchRequestFailure) {
+	if msg.RANUENGAPID == nil {
+		g.NgapLog.Errorf("Error path switch request failure: missing mandatory IE")
+		return
+	}
+
+	ranUeNgapId := msg.RANUENGAPID.Value
+	ueValue, exist := g.ranUeConns.Load(ranUeNgapId)
+	if !exist {
+		g.NgapLog.Errorf("Error path switch request failure: Ran UE with ranUeNgapId %d not found", ranUeNgapId)
+		return
+	}
+	ranUe := ueValue.(*RanUe)
+
+	g.NgapLog.Errorf("UE %s path switch rejected by AMF", ranUe.GetMobileIdentityIMSI())
+	signalPathSwitchResult(ranUe, fmt.Errorf("path switch request failure from AMF"))
 }
