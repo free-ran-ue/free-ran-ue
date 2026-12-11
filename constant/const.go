@@ -14,6 +14,12 @@ const (
 const (
 	NGAP_PPID uint32 = 0x3c000000
 
+	RAN_UE_NGAP_ID_MIN int64 = 1
+	RAN_UE_NGAP_ID_MAX int64 = 65535
+
+	TEID_MIN uint32 = 1
+	TEID_MAX uint32 = 65535
+
 	UE_TYPE_RAN UeType = "ran"
 	UE_TYPE_XN  UeType = "xn"
 )

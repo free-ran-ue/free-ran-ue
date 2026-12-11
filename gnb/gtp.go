@@ -7,75 +7,45 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"sync"
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
 	"github.com/free-ran-ue/free-ran-ue/v2/logger"
+	"github.com/free-ran-ue/util"
 )
 
+// TeidGenerator hands out TEIDs as the 4-byte big-endian values carried in
+// GTP-U headers and NGAP/XnAP transport layer information.
 type TeidGenerator struct {
-	teids sync.Map
-	mtx   sync.Mutex
+	generator *util.IdGenerator[uint32]
 }
 
 func NewTeidGenerator() *TeidGenerator {
 	return &TeidGenerator{
-		teids: sync.Map{},
-		mtx:   sync.Mutex{},
+		generator: util.NewIdGenerator(constant.TEID_MIN, constant.TEID_MAX),
 	}
 }
 
 func (t *TeidGenerator) AllocateTeid() ([]byte, error) {
-	t.mtx.Lock()
-	defer t.mtx.Unlock()
-
-	for i := 1; i <= 65535; i++ {
-		if _, exists := t.teids.Load(int64(i)); !exists {
-			t.teids.Store(int64(i), true)
-
-			teid, err := hex.DecodeString(t.formatAsString(int64(i)))
-			if err != nil {
-				return nil, fmt.Errorf("error decode teid: %v", err)
-			}
-
-			return teid, nil
-		}
+	value, err := t.generator.Allocate()
+	if err != nil {
+		return nil, fmt.Errorf("error allocate teid: %v", err)
 	}
-
-	return nil, fmt.Errorf("teid pool exhausted")
+	return binary.BigEndian.AppendUint32(nil, value), nil
 }
 
 func (t *TeidGenerator) ReleaseTeid(teid []byte) error {
-	t.mtx.Lock()
-	defer t.mtx.Unlock()
-
 	if len(teid) == 0 {
 		return nil
 	}
-
-	value, err := t.deFormatFromString(hex.EncodeToString(teid))
-	if err != nil {
-		return err
+	if len(teid) != 4 {
+		return fmt.Errorf("invalid teid length %d: %s", len(teid), hex.EncodeToString(teid))
 	}
 
-	if _, exists := t.teids.Load(value); !exists {
-		return fmt.Errorf("attempting to release teid %s that is not allocated", hex.EncodeToString(teid))
+	if err := t.generator.Release(binary.BigEndian.Uint32(teid)); err != nil {
+		return fmt.Errorf("error release teid %s: %v", hex.EncodeToString(teid), err)
 	}
-	t.teids.Delete(value)
 	return nil
-}
-
-func (t *TeidGenerator) formatAsString(teid int64) string {
-	return fmt.Sprintf("%08x", teid)
-}
-
-func (t *TeidGenerator) deFormatFromString(teid string) (int64, error) {
-	teidInt, err := strconv.ParseInt(teid, 16, 64)
-	if err != nil {
-		return 0, fmt.Errorf("error deformat teid: %v", err)
-	}
-	return teidInt, nil
 }
 
 // get packet with GTP header from gtpChannel and forward to N3 connection

@@ -91,7 +91,7 @@ type Gnb struct {
 
 	gtpChannel chan []byte
 
-	ranUeNgapIdGenerator *RanUeNgapIdGenerator
+	ranUeNgapIdGenerator *util.IdGenerator[int64]
 	teidGenerator        *TeidGenerator
 
 	*ngapDispatcher

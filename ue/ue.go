@@ -97,7 +97,7 @@ type Ue struct {
 
 	pduSessionEstablishmentAccept
 
-	ptiGenerator *PtiGenerator
+	ptiGenerator *util.IdGenerator[uint8]
 
 	*logger.UeLogger
 }
@@ -196,7 +196,7 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 		ueTunnelDeviceName: config.Ue.UeTunnelDevice,
 		ignoreSetupTunnel:  config.Ue.IgnoreSetupTunnel,
 
-		ptiGenerator: NewPtiGenerator(),
+		ptiGenerator: util.NewIdGenerator(constant.PTI_UE_MIN, constant.PTI_UE_MAX),
 
 		UeLogger: logger,
 	}
@@ -485,12 +485,12 @@ func (u *Ue) processUeRegistration() error {
 func (u *Ue) processPduSessionEstablishment() error {
 	u.PduLog.Infoln("Processing PDU session establishment")
 
-	pti, err := u.ptiGenerator.AllocatePti()
+	pti, err := u.ptiGenerator.Allocate()
 	if err != nil {
 		return fmt.Errorf("error allocate pti: %+v", err)
 	}
 	defer func() {
-		if err := u.ptiGenerator.ReleasePti(pti); err != nil {
+		if err := u.ptiGenerator.Release(pti); err != nil {
 			u.PduLog.Warnf("Error release pti: %v", err)
 		}
 	}()
