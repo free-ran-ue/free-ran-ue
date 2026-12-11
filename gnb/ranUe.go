@@ -1,6 +1,7 @@
 package gnb
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -8,41 +9,13 @@ import (
 
 	"github.com/free-ran-ue/free-ran-ue/v2/constant"
 	"github.com/free-ran-ue/free-ran-ue/v2/model"
+	"github.com/free-ran-ue/util"
 	"github.com/free5gc/nas/ie"
 	ngapIe "github.com/free5gc/ngap/ie"
 )
 
-type RanUeNgapIdGenerator struct {
-	usedRanUeIds sync.Map
-	mtx          sync.Mutex
-}
-
-func NewRanUeNgapIdGenerator() *RanUeNgapIdGenerator {
-	return &RanUeNgapIdGenerator{
-		usedRanUeIds: sync.Map{},
-		mtx:          sync.Mutex{},
-	}
-}
-
-func (g *RanUeNgapIdGenerator) AllocateRanUeId() (int64, error) {
-	g.mtx.Lock()
-	defer g.mtx.Unlock()
-
-	for i := 1; i <= 65535; i++ {
-		if _, exists := g.usedRanUeIds.Load(int64(i)); !exists {
-			g.usedRanUeIds.Store(int64(i), true)
-			return int64(i), nil
-		}
-	}
-
-	return 0, fmt.Errorf("ranUeId pool exhausted")
-}
-
-func (g *RanUeNgapIdGenerator) ReleaseRanUeId(ranUeId int64) {
-	g.mtx.Lock()
-	defer g.mtx.Unlock()
-
-	g.usedRanUeIds.Delete(ranUeId)
+func NewRanUeNgapIdGenerator() *util.IdGenerator[int64] {
+	return util.NewIdGenerator(constant.RAN_UE_NGAP_ID_MIN, constant.RAN_UE_NGAP_ID_MAX)
 }
 
 type HandoverState int
@@ -124,10 +97,10 @@ type handoverCommandResult struct {
 	err     error
 }
 
-func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *RanUeNgapIdGenerator) (*RanUe, error) {
-	ranUeId, err := ranUeNgapIdGenerator.AllocateRanUeId()
+func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *util.IdGenerator[int64]) (*RanUe, error) {
+	ranUeId, err := ranUeNgapIdGenerator.Allocate()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("error allocate ran ue ngap id: %v", err)
 	}
 
 	return &RanUe{
@@ -153,15 +126,17 @@ func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *RanUeNgapIdGenerator) (*Ran
 	}, nil
 }
 
-func (r *RanUe) Release(ranUeNgapIdGenerator *RanUeNgapIdGenerator, teidGenerator *TeidGenerator) error {
-	var err error
+func (r *RanUe) Release(ranUeNgapIdGenerator *util.IdGenerator[int64], teidGenerator *TeidGenerator) error {
+	var errs []error
 	r.releaseOnce.Do(func() {
-		ranUeNgapIdGenerator.ReleaseRanUeId(r.ranUeNgapId)
-		if r.dlTeid != nil {
-			err = teidGenerator.ReleaseTeid(r.dlTeid)
+		if err := ranUeNgapIdGenerator.Release(r.ranUeNgapId); err != nil {
+			errs = append(errs, fmt.Errorf("error release ran ue ngap id: %v", err))
+		}
+		if err := teidGenerator.ReleaseTeid(r.dlTeid); err != nil {
+			errs = append(errs, err)
 		}
 	})
-	return err
+	return errors.Join(errs...)
 }
 
 func (r *RanUe) GetAmfUeId() int64 {

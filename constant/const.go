@@ -17,6 +17,12 @@ const (
 const (
 	NGAP_PPID uint32 = 0x3c000000
 
+	RAN_UE_NGAP_ID_MIN int64 = 1
+	RAN_UE_NGAP_ID_MAX int64 = 65535
+
+	TEID_MIN uint32 = 1
+	TEID_MAX uint32 = 65535
+
 	UE_TYPE_RAN UeType = "ran"
 	UE_TYPE_XN  UeType = "xn"
 )
@@ -24,6 +30,10 @@ const (
 // for UE
 const (
 	PDU_SESSION_ID = 4
+
+	// UE-allocated PTI range for 5GSM procedures (TS 24.007 11.2.3.1a)
+	PTI_UE_MIN uint8 = 0x01
+	PTI_UE_MAX uint8 = 0x7f
 )
 
 // between RAN and UE

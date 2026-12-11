@@ -104,6 +104,8 @@ type Ue struct {
 
 	pduSessionEstablishmentAccept
 
+	ptiGenerator *util.IdGenerator[uint8]
+
 	*logger.UeLogger
 }
 
@@ -195,6 +197,8 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 
 		ueTunnelDeviceName: config.Ue.UeTunnelDevice,
 		ignoreSetupTunnel:  config.Ue.IgnoreSetupTunnel,
+
+		ptiGenerator: util.NewIdGenerator(constant.PTI_UE_MIN, constant.PTI_UE_MAX),
 
 		UeLogger: logger,
 	}
@@ -474,8 +478,19 @@ func (u *Ue) processUeRegistration() error {
 func (u *Ue) processPduSessionEstablishment() error {
 	u.PduLog.Infoln("Processing PDU session establishment")
 
+	pti, err := u.ptiGenerator.Allocate()
+	if err != nil {
+		return fmt.Errorf("error allocate pti: %+v", err)
+	}
+	defer func() {
+		if err := u.ptiGenerator.Release(pti); err != nil {
+			u.PduLog.Warnf("Error release pti: %v", err)
+		}
+	}()
+	u.PduLog.Debugf("Allocated PTI %d for PDU session establishment", pti)
+
 	// send pdu session establishment request
-	pduSessionEstablishmentRequest, err := getPduSessionEstablishmentRequest(constant.PDU_SESSION_ID)
+	pduSessionEstablishmentRequest, err := getPduSessionEstablishmentRequest(constant.PDU_SESSION_ID, pti)
 	if err != nil {
 		return fmt.Errorf("error get pdu session establishment request: %+v", err)
 	}
@@ -504,7 +519,7 @@ func (u *Ue) processPduSessionEstablishment() error {
 	}
 
 	// store ue information
-	if err := u.extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport); err != nil {
+	if err := u.extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport, pti); err != nil {
 		return fmt.Errorf("error extract ue information from nas pdu session establishment accept: %+v", err)
 	}
 
@@ -547,7 +562,7 @@ func (u *Ue) processUeDeregistration() error {
 	return nil
 }
 
-func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport *message.DLNASTransport) error {
+func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport *message.DLNASTransport, pti uint8) error {
 	gsmMessage, err := getNasPduFromNasPduSessionEstablishmentAccept(dlNasTransport)
 	if err != nil {
 		return fmt.Errorf("error get nas pdu from nas pdu session establishment accept: %+v", err)
@@ -556,6 +571,10 @@ func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTrans
 
 	switch pduSessionEstablishmentAccept := gsmMessage.(type) {
 	case *message.PDUSessEstAccept:
+		if err := checkGsmPti(pduSessionEstablishmentAccept, pti); err != nil {
+			return fmt.Errorf("error check pdu session establishment accept: %+v", err)
+		}
+
 		if pduSessionEstablishmentAccept.PDUAddr != nil {
 			pduAddress := pduSessionEstablishmentAccept.PDUAddr.IPv4
 			u.pduSessionEstablishmentAccept.ueIp = fmt.Sprintf("%d.%d.%d.%d", pduAddress[0], pduAddress[1], pduAddress[2], pduAddress[3])
@@ -587,6 +606,9 @@ func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTrans
 	case *message.PDUSessRelCmd:
 		return fmt.Errorf("not implemented: PDUSessionReleaseCommand")
 	case *message.PDUSessEstRej:
+		if err := checkGsmPti(pduSessionEstablishmentAccept, pti); err != nil {
+			return fmt.Errorf("error check pdu session establishment reject: %+v", err)
+		}
 		return fmt.Errorf("not implemented: PDUSessionEstablishmentReject")
 	default:
 		return fmt.Errorf("not implemented: %T", gsmMessage)
