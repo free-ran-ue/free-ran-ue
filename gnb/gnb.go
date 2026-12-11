@@ -66,8 +66,10 @@ type Gnb struct {
 	ranControlPlanePort int
 	ranDataPlanePort    int
 
-	n2Conn *sctp.SCTPConn
-	n3Conn *net.UDPConn
+	n2Conn          *sctp.SCTPConn
+	n3Conn          *net.UDPConn
+	upfFallbackAddr *net.UDPAddr
+	n3Sources       n3SourceFilter
 
 	gnbId   []byte
 	gnbName string
@@ -93,7 +95,7 @@ type Gnb struct {
 	pendingHandoverUes    sync.Map // imsi -> *RanUe
 	handoverOutUes        sync.Map // imsi -> *RanUe
 
-	gtpChannel chan []byte
+	gtpChannel chan gtpUplinkPacket
 
 	ranUeNgapIdGenerator *util.IdGenerator[int64]
 	teidGenerator        *TeidGenerator
@@ -422,24 +424,26 @@ func (g *Gnb) connectToAmf() error {
 
 func (g *Gnb) connectToUpf() error {
 	g.RanLog.Infoln("Connecting to UPF")
-	upfAddr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", g.upfN3Ip, g.upfN3Port))
+	upfAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(g.upfN3Ip, strconv.Itoa(g.upfN3Port)))
 	if err != nil {
 		return fmt.Errorf("error resolving UPF N3 IP address: %v", err)
 	}
 
-	ranAddr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", g.ranN3Ip, g.ranN3Port))
+	ranAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(g.ranN3Ip, strconv.Itoa(g.ranN3Port)))
 	if err != nil {
 		return fmt.Errorf("error resolving RAN N3 IP address: %v", err)
 	}
 
-	conn, err := net.DialUDP("udp", ranAddr, upfAddr)
+	conn, err := net.ListenUDP("udp", ranAddr)
 	if err != nil {
-		return fmt.Errorf("error connecting to UPF: %v", err)
+		return fmt.Errorf("error listening on N3: %v", err)
 	}
-	g.GtpLog.Debugln("Dial UDP to UPF success")
+	g.GtpLog.Debugln("Listen UDP for N3 success")
 
 	g.n3Conn = conn
-	g.RanLog.Infof("Connected to UPF: %v, local: %v", upfAddr.String(), conn.LocalAddr().String())
+	g.upfFallbackAddr = upfAddr
+	g.n3Sources.Add(upfAddr.IP)
+	g.RanLog.Infof("N3 listening on %v, fallback UPF: %v", conn.LocalAddr().String(), upfAddr.String())
 	return nil
 }
 
@@ -532,12 +536,12 @@ func (g *Gnb) setupN1(ranUe *RanUe, ueRegistrationRequest []byte) error {
 func (g *Gnb) startGtpProcessor(ctx context.Context) {
 	g.GtpLog.Infoln("Starting GTP processor")
 
-	g.gtpChannel = make(chan []byte)
+	g.gtpChannel = make(chan gtpUplinkPacket)
 
 	go forwardGtpPacketToN3Conn(ctx, g.n3Conn, g.gtpChannel, g.GnbLogger)
 	g.GtpLog.Debugln("Forward GTP packet to N3 connection started")
 
-	go receiveGtpPacketFromN3Conn(ctx, g.n3Conn, g.ranDataPlaneServer, g.GnbLogger, &g.dlTeidToUe)
+	go receiveGtpPacketFromN3Conn(ctx, g.n3Conn, g.ranDataPlaneServer, g.GnbLogger, &g.dlTeidToUe, &g.n3Sources)
 	g.GtpLog.Debugln("Receive GTP packet from N3 connection started")
 
 	g.GtpLog.Infoln("GTP processor started")
@@ -809,7 +813,8 @@ func (g *Gnb) handleUeDataPlanePacket(ueAddress *net.UDPAddr, buffer []byte) {
 		return
 	}
 
-	go formatGtpPacketAndWriteToGtpChannel(dataPlaneUe.GetUlTeid(), buffer, g.gtpChannel, g.GnbLogger)
+	teid, ip := dataPlaneUe.GetUlTunnel()
+	go formatGtpPacketAndWriteToGtpChannel(teid, g.ulDestination(ip), buffer, g.gtpChannel, g.GnbLogger)
 }
 
 func (g *Gnb) relayUplinkNas(ranUe *RanUe, label string) error {

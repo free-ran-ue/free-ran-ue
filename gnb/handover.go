@@ -58,6 +58,7 @@ type handoverRequestContext struct {
 	amfUeNgapId            int64
 	ueSecurityCapabilities *ie.UESecurityCapabilities
 	ulTeid                 []byte
+	ulAddress              *ie.TransportLayerAddress
 	container              handoverContainer
 }
 
@@ -88,6 +89,7 @@ func parseHandoverRequest(msg *message.HandoverRequest) (*handoverRequestContext
 			}
 			if gtpTunnel, ok := transferItem.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
 				ctx.ulTeid = gtpTunnel.GTPTEID.Value
+				ctx.ulAddress = gtpTunnel.TransportLayerAddress
 			}
 		}
 	}
@@ -146,6 +148,14 @@ func xnUeContextReleaseResult(msg *message.UEContextReleaseCommand) error {
 }
 
 func ulTeidFromPathSwitchRequestAcknowledge(msg *message.PathSwitchRequestAcknowledge, pduSessionId int64) ([]byte, error) {
+	tunnel, err := ulTunnelFromPathSwitchRequestAcknowledge(msg, pduSessionId)
+	if tunnel == nil {
+		return nil, err
+	}
+	return tunnel.GTPTEID.Value, nil
+}
+
+func ulTunnelFromPathSwitchRequestAcknowledge(msg *message.PathSwitchRequestAcknowledge, pduSessionId int64) (*ie.GTPTunnel, error) {
 	if msg.PDUSessionResourceSwitchedList == nil {
 		return nil, fmt.Errorf("missing pdu session resource switched list")
 	}
@@ -164,7 +174,7 @@ func ulTeidFromPathSwitchRequestAcknowledge(msg *message.PathSwitchRequestAcknow
 			return nil, nil
 		}
 		if gtpTunnel, ok := transfer.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-			return gtpTunnel.GTPTEID.Value, nil
+			return gtpTunnel, nil
 		}
 		return nil, nil
 	}
@@ -348,7 +358,12 @@ func (g *Gnb) prepareXnHandover(ranUe *RanUe, peer xnPeer) (model.HandoverComman
 		ueSecurityCapabilities = buildUeSecurityCapabilities(nil)
 	}
 
-	handoverRequest, err := getXnHandoverRequest(ranUe.GetAmfUeId(), constant.PDU_SESSION_ID, g.plmnId, g.snssai, ueSecurityCapabilities, ranUe.GetUlTeid(), g.upfN3Ip, container)
+	ulTeid, ulIP := ranUe.GetUlTunnel()
+	upfIP := g.upfN3Ip
+	if ulIP != nil {
+		upfIP = ulIP.String()
+	}
+	handoverRequest, err := getXnHandoverRequest(ranUe.GetAmfUeId(), constant.PDU_SESSION_ID, g.plmnId, g.snssai, ueSecurityCapabilities, ulTeid, upfIP, container)
 	if err != nil {
 		return model.HandoverCommand{}, fmt.Errorf("error get xn handover request: %v", err)
 	}
@@ -472,7 +487,7 @@ func (g *Gnb) newIncomingHandoverUe(ctx *handoverRequestContext, expectedImsi st
 	ranUe.SetAmfUeId(ctx.amfUeNgapId)
 	ranUe.SetMobileIdentity5GS(mobileIdentity5GS)
 	ranUe.SetUeSecurityCapabilities(ctx.ueSecurityCapabilities)
-	ranUe.SetUlTeid(ctx.ulTeid)
+	g.recordUlEndpoint(&ranUe.ulEndpoint, ctx.ulTeid, ctx.ulAddress)
 	ranUe.SetHandoverState(HandoverStateIncoming)
 
 	imsi := ranUe.GetMobileIdentityIMSI()

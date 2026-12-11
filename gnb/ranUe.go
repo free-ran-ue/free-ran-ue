@@ -43,12 +43,12 @@ func (s HandoverState) String() string {
 }
 
 type RanUe struct {
+	ulEndpoint
 	amfUeNgapId int64
 	ranUeNgapId int64
 
 	mobileIdentity5GS *ie.MobileId5GS
 
-	ulTeid []byte
 	dlTeid []byte
 
 	n1Conn           net.Conn
@@ -162,10 +162,6 @@ func (r *RanUe) GetIMSI() string {
 	return r.GetMobileIdentityIMSI()
 }
 
-func (r *RanUe) GetUlTeid() []byte {
-	return r.ulTeid
-}
-
 func (r *RanUe) GetDlTeid() []byte {
 	return r.dlTeid
 }
@@ -188,10 +184,6 @@ func (r *RanUe) SetRanUeId(ranUeId int64) {
 
 func (r *RanUe) SetMobileIdentity5GS(mobileIdentity5GS *ie.MobileId5GS) {
 	r.mobileIdentity5GS = mobileIdentity5GS
-}
-
-func (r *RanUe) SetUlTeid(ulTeid []byte) {
-	r.ulTeid = ulTeid
 }
 
 func (r *RanUe) SetDlTeid(dlTeid []byte) {
