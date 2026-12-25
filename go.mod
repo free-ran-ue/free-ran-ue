@@ -7,7 +7,7 @@ require (
 	github.com/free-ran-ue/util v0.3.0
 	github.com/free5gc/nas v1.3.1
 	github.com/free5gc/ngap v1.2.0
-	github.com/free5gc/openapi v1.3.0
+	github.com/free5gc/openapi v1.3.1
 	github.com/free5gc/sctp v1.2.0
 	github.com/free5gc/util v1.4.0
 	github.com/gin-gonic/gin v1.12.0
