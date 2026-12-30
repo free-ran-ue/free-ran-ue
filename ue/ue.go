@@ -46,6 +46,7 @@ type pduSession struct {
 
 type pduSessionEstablishmentAccept struct {
 	ueIp    string
+	pcscfIp string
 	qosRule []uint8
 	dnn     string
 	sst     uint8
@@ -580,6 +581,11 @@ func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTrans
 			u.pduSessionEstablishmentAccept.ueIp = fmt.Sprintf("%d.%d.%d.%d", pduAddress[0], pduAddress[1], pduAddress[2], pduAddress[3])
 		}
 		u.PduLog.Infof("PDU session UE IP: %s", u.pduSessionEstablishmentAccept.ueIp)
+
+		if pcscfIp := getPcscfIp(pduSessionEstablishmentAccept.ExtendedProtCfgOpts); pcscfIp != "" {
+			u.pduSessionEstablishmentAccept.pcscfIp = pcscfIp
+			u.PduLog.Infof("PDU session P-CSCF IP: %s", pcscfIp)
+		}
 
 		if pduSessionEstablishmentAccept.AuthoQosRules != nil {
 			qosRuleBytes, err := pduSessionEstablishmentAccept.AuthoQosRules.MarshalBinary()

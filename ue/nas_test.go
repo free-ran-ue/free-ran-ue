@@ -1,6 +1,7 @@
 package ue
 
 import (
+	"net"
 	"testing"
 
 	"github.com/free-ran-ue/util"
@@ -164,8 +165,77 @@ func TestBuildPduSessionEstablishmentRequest(t *testing.T) {
 			assert.Equal(t, nil, err)
 			assert.Equal(t, testCase.pduSessionId, gsmMessage.PDUSessionID())
 			assert.Equal(t, testCase.pti, gsmMessage.ProcedureTransactionID())
+
+			request, ok := gsmMessage.(*message.PDUSessEstReq)
+			assert.Equal(t, true, ok)
+			assert.Equal(t, true, request.ExtendedProtCfgOpts.FromMs.P_CSCF_IPv4AddrReq)
 		})
 	}
+}
+
+var testGetPcscfIpCases = []struct {
+	name     string
+	options  *ie.ExtendedProtCfgOpts
+	expected string
+}{
+	{
+		name:     "noOptions",
+		options:  nil,
+		expected: "",
+	},
+	{
+		name:     "noNetworkPart",
+		options:  &ie.ExtendedProtCfgOpts{},
+		expected: "",
+	},
+	{
+		name:     "noPcscf",
+		options:  &ie.ExtendedProtCfgOpts{FromNw: &ie.ExtCfgOptFromNw{}},
+		expected: "",
+	},
+	{
+		name:     "pcscf",
+		options:  &ie.ExtendedProtCfgOpts{FromNw: &ie.ExtCfgOptFromNw{P_CSCF_IPv4Addr: net.IP{10, 110, 100, 10}}},
+		expected: "10.110.100.10",
+	},
+	{
+		name:     "shortAddress",
+		options:  &ie.ExtendedProtCfgOpts{FromNw: &ie.ExtCfgOptFromNw{P_CSCF_IPv4Addr: net.IP{10, 110, 100}}},
+		expected: "",
+	},
+}
+
+func TestGetPcscfIp(t *testing.T) {
+	for _, testCase := range testGetPcscfIpCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			assert.Equal(t, testCase.expected, getPcscfIp(testCase.options))
+		})
+	}
+}
+
+func TestExtractPcscfIpFromPduSessionEstablishmentAccept(t *testing.T) {
+	accept := &message.PDUSessEstAccept{
+		PDUSessId:           4,
+		PTI:                 0x01,
+		SelectedPDUSessType: &ie.PDUSessType{Value: ie.PDUSessType_IPv4},
+		SelectedSSCMode:     &ie.SSCMode{Mode: ie.SSCMODE1},
+		AuthoQosRules: &ie.QosRules{Rules: []ie.QosRule{{
+			RuleId: 1, IsDefaultDQR: true, OpCode: ie.OpCode_CreateNewQosRule, Precedence: 255, QFI: 1,
+			PktFilterList: []ie.PacketFilter{{Id: 1, Dir: ie.PFD_BiDir, Contents: ie.PacketFilterContents{MatchAll: true, RemoteAddr: "any", LocalAddr: "any"}}},
+		}}},
+		SessAMBR:            &ie.SessAMBR{},
+		ExtendedProtCfgOpts: &ie.ExtendedProtCfgOpts{FromNw: &ie.ExtCfgOptFromNw{P_CSCF_IPv4Addr: net.IP{10, 110, 100, 10}}},
+	}
+	assert.Equal(t, nil, accept.SessAMBR.Set("1 Gbps", "1 Gbps"))
+	encoded, err := accept.MarshalBinary()
+	assert.Equal(t, nil, err)
+
+	u, _, _ := newConnectedTestUe(t)
+	err = u.extractUeInformationFromNasPduSessionEstablishmentAccept(&message.DLNASTransport{
+		PayloadCntr: &ie.PayloadCntr{Pct: ie.PayloadCntrType_N1SMInfo, Contents: encoded},
+	}, 0x01)
+	assert.Equal(t, nil, err)
+	assert.Equal(t, "10.110.100.10", u.pcscfIp)
 }
 
 var testCheckGsmPtiCases = []struct {

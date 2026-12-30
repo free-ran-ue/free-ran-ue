@@ -3,6 +3,7 @@ package ue
 import (
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/free-ran-ue/util"
 	"github.com/free5gc/nas/ie"
@@ -192,8 +193,9 @@ func buildPduSessionEstablishmentRequest(pduSessionId, pti uint8) ([]byte, error
 		},
 		ExtendedProtCfgOpts: &ie.ExtendedProtCfgOpts{
 			FromMs: &ie.ExtCfgOptFromMs{
-				DNSV4Req: true,
-				DNSV6Req: true,
+				DNSV4Req:           true,
+				DNSV6Req:           true,
+				P_CSCF_IPv4AddrReq: true,
 			},
 		},
 	}
@@ -265,6 +267,15 @@ func getNasPduFromNasPduSessionEstablishmentAccept(dlNasTransport *message.DLNAS
 	}
 
 	return message.ParseGSM(dlNasTransport.PayloadCntr.Contents)
+}
+
+// getPcscfIp returns the P-CSCF IPv4 address in the extended protocol configuration options (container 000CH,
+// TS 24.008 10.5.6.3), or an empty string when the network gave none. The decoder does not check the address length.
+func getPcscfIp(options *ie.ExtendedProtCfgOpts) string {
+	if options == nil || options.FromNw == nil || len(options.FromNw.P_CSCF_IPv4Addr) != net.IPv4len {
+		return ""
+	}
+	return options.FromNw.P_CSCF_IPv4Addr.String()
 }
 
 // checkGsmPti verifies that a 5GSM message answering a UE-requested procedure
