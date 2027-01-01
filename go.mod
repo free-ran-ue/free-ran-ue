@@ -9,7 +9,7 @@ require (
 	github.com/free5gc/ngap v1.2.0
 	github.com/free5gc/openapi v1.3.0
 	github.com/free5gc/sctp v1.2.0
-	github.com/free5gc/util v1.4.0
+	github.com/free5gc/util v1.4.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-playground/assert v1.2.1
 	github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8
